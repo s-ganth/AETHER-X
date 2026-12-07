@@ -1,0 +1,141 @@
+
+from fastapi import APIRouter, HTTPException, Query, Depends
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import ResourceDB
+from app.schemas import CloudResource, ResourceUpdate
+
+router = APIRouter(
+    prefix="/api/v1/resources",
+    tags=["Cloud Resources"]
+)
+
+
+# READ: Get all resources with optional filters
+@router.get("/")
+def get_resources(
+    min_cpu: float | None = Query(default=None, ge=0, le=100),
+    status: str | None = Query(default=None),
+    db: Session = Depends(get_db)
+):
+    query = db.query(ResourceDB)
+
+    if min_cpu is not None:
+        query = query.filter(ResourceDB.cpu_usage >= min_cpu)
+
+    if status is not None:
+        query = query.filter(ResourceDB.status == status.lower())
+
+    results = query.all()
+
+    return {
+        "total": len(results),
+        "resources": [
+            CloudResource.model_validate(r).model_dump()
+            for r in results
+        ]
+    }
+
+
+# READ: Get one resource
+@router.get("/{resource_id}")
+def get_resource(
+    resource_id: str,
+    db: Session = Depends(get_db)
+):
+    resource = db.query(ResourceDB).filter(
+        ResourceDB.resource_id == resource_id
+    ).first()
+
+    if resource is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Cloud resource not found"
+        )
+
+    return CloudResource.model_validate(resource)
+
+
+# CREATE: Add a resource
+@router.post("/", status_code=201)
+def create_resource(
+    resource: CloudResource,
+    db: Session = Depends(get_db)
+):
+    existing = db.query(ResourceDB).filter(
+        ResourceDB.resource_id == resource.resource_id
+    ).first()
+
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="Resource already exists"
+        )
+
+    new_resource = ResourceDB(**resource.model_dump())
+
+    db.add(new_resource)
+    db.commit()
+    db.refresh(new_resource)
+
+    return {
+        "message": "Resource created successfully",
+        "resource": CloudResource.model_validate(new_resource)
+    }
+
+
+# UPDATE: Update resource details
+@router.put("/{resource_id}")
+def update_resource(
+    resource_id: str,
+    updated_data: ResourceUpdate,
+    db: Session = Depends(get_db)
+):
+    resource = db.query(ResourceDB).filter(
+        ResourceDB.resource_id == resource_id
+    ).first()
+
+    if resource is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Cloud resource not found"
+        )
+
+    for key, value in updated_data.model_dump().items():
+        setattr(resource, key, value)
+
+    db.commit()
+    db.refresh(resource)
+
+    return {
+        "message": "Resource updated successfully",
+        "resource": CloudResource.model_validate(resource)
+    }
+
+
+# DELETE: Remove a resource
+@router.delete("/{resource_id}")
+def delete_resource(
+    resource_id: str,
+    db: Session = Depends(get_db)
+):
+    resource = db.query(ResourceDB).filter(
+        ResourceDB.resource_id == resource_id
+    ).first()
+
+    if resource is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Cloud resource not found"
+        )
+
+    deleted_resource = CloudResource.model_validate(resource)
+
+    db.delete(resource)
+    db.commit()
+
+    return {
+        "message": "Resource deleted successfully",
+        "resource": deleted_resource
+    }
