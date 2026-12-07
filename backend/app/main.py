@@ -4,6 +4,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.logging_config import setup_logging
@@ -34,6 +35,18 @@ def create_app(initialize_database: bool = True):
         description="Autonomous Enterprise Intelligence Platform",
         version=APP_VERSION,
         lifespan=lifespan
+    )
+
+    # Frontend CORS configuration
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     # Global exception handler
