@@ -206,3 +206,23 @@ def test_missing_resource_returns_404():
     )
 
     assert response.status_code == 404
+
+def test_unhandled_exception_returns_generic_500():
+    test_app = create_app(initialize_database=False)
+
+    @test_app.get("/test-error")
+    def trigger_error():
+        raise RuntimeError("Secret internal error details")
+
+    with TestClient(
+        test_app,
+        raise_server_exceptions=False
+    ) as test_client:
+        response = test_client.get("/test-error")
+
+    assert response.status_code == 500
+
+    assert response.json() == {
+        "error": "Internal Server Error",
+        "message": "An unexpected error occurred."
+    }
