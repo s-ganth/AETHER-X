@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+dist/
+build/
+.terraform/
+*.tfstate
+*.tfstate.*
