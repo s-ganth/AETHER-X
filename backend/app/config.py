@@ -18,3 +18,8 @@ APP_VERSION = os.getenv(
     "APP_VERSION",
     "0.4.0"
 )
+COGNITO_REGION = os.getenv("COGNITO_REGION", "us-east-1")
+
+COGNITO_USER_POOL_ID = os.getenv("COGNITO_USER_POOL_ID")
+
+COGNITO_CLIENT_ID = os.getenv("COGNITO_CLIENT_ID")

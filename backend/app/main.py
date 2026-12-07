@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from app.logging_config import setup_logging
 from app.config import APP_NAME, APP_VERSION
 from app.api.resources import router as resource_router
+from app.api.auth import router as auth_router
 from app.database import Base, engine
 from app import models
 
@@ -93,6 +94,7 @@ def create_app(initialize_database: bool = True):
         }
 
     app.include_router(resource_router)
+    app.include_router(auth_router)
 
     return app
 
