@@ -2,13 +2,21 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-# SQLite database file
-DATABASE_URL = "sqlite:///./aether_x.db"
+from app.config import DATABASE_URL
+
+
+# SQLite-specific connection settings
+connect_args = {}
+
+if DATABASE_URL.startswith("sqlite"):
+    connect_args = {"check_same_thread": False}
+
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False}
+    connect_args=connect_args
 )
+
 
 SessionLocal = sessionmaker(
     autocommit=False,

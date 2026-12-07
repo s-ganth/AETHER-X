@@ -1,4 +1,53 @@
 
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.main import create_app
+
+app = create_app(initialize_database=False)
+from app.database import Base, get_db
+
+
+# Separate in-memory SQLite database for tests
+TEST_DATABASE_URL = "sqlite://"
+
+test_engine = create_engine(
+    TEST_DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool
+)
+
+TestingSessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=test_engine
+)
+
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture(autouse=True)
+def setup_test_database():
+    Base.metadata.create_all(bind=test_engine)
+    app.dependency_overrides[get_db] = override_get_db
+
+    yield
+
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=test_engine)
+
+
+client = TestClient(app)
+
 from fastapi.testclient import TestClient
 from app.main import app
 
@@ -7,7 +56,6 @@ client = TestClient(app)
 
 def test_health_endpoint():
     response = client.get("/health")
-
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
 
@@ -15,10 +63,8 @@ def test_health_endpoint():
 def test_resource_crud_flow():
     resource_id = "TEST-DAY5-001"
 
-    # Remove old test data if it exists
     client.delete(f"/api/v1/resources/{resource_id}")
 
-    # 1. CREATE
     payload = {
         "resource_id": resource_id,
         "resource_name": "AETHER-X-Test-Server",
@@ -32,26 +78,20 @@ def test_resource_crud_flow():
         "/api/v1/resources/",
         json=payload
     )
-
     assert create_response.status_code == 201
 
-    # 2. DUPLICATE CHECK
     duplicate_response = client.post(
         "/api/v1/resources/",
         json=payload
     )
-
     assert duplicate_response.status_code == 409
 
-    # 3. READ
     get_response = client.get(
         f"/api/v1/resources/{resource_id}"
     )
-
     assert get_response.status_code == 200
     assert get_response.json()["resource_id"] == resource_id
 
-    # 4. UPDATE
     update_payload = {
         "resource_name": "AETHER-X-Updated-Test-Server",
         "resource_type": "EC2",
@@ -64,37 +104,29 @@ def test_resource_crud_flow():
         f"/api/v1/resources/{resource_id}",
         json=update_payload
     )
-
     assert update_response.status_code == 200
     assert update_response.json()["resource"]["cpu_usage"] == 88.5
 
-    # 5. FILTER
     filter_response = client.get(
         "/api/v1/resources/",
         params={"min_cpu": 80}
     )
-
     assert filter_response.status_code == 200
 
     matching_ids = [
         r["resource_id"]
         for r in filter_response.json()["resources"]
     ]
-
     assert resource_id in matching_ids
 
-    # 6. DELETE
     delete_response = client.delete(
         f"/api/v1/resources/{resource_id}"
     )
-
     assert delete_response.status_code == 200
 
-    # 7. VERIFY DELETION
     missing_response = client.get(
         f"/api/v1/resources/{resource_id}"
     )
-
     assert missing_response.status_code == 404
 
 
@@ -112,5 +144,65 @@ def test_invalid_cpu_value():
         "/api/v1/resources/",
         json=payload
     )
+    assert response.status_code == 422
+
+
+def test_filter_resources_by_status():
+    resource_id = "TEST-WARNING-001"
+
+    client.delete(f"/api/v1/resources/{resource_id}")
+
+    payload = {
+        "resource_id": resource_id,
+        "resource_name": "Warning-Test-Server",
+        "resource_type": "EC2",
+        "region": "ap-south-1",
+        "status": "warning",
+        "cpu_usage": 85.0
+    }
+
+    create_response = client.post(
+        "/api/v1/resources/",
+        json=payload
+    )
+    assert create_response.status_code == 201
+
+    response = client.get(
+        "/api/v1/resources/",
+        params={"status": "warning"}
+    )
+    assert response.status_code == 200
+
+    resources = response.json()["resources"]
+
+    matching_resources = [
+        resource for resource in resources
+        if resource["resource_id"] == resource_id
+    ]
+    assert len(matching_resources) == 1
+
+    client.delete(f"/api/v1/resources/{resource_id}")
+
+def test_invalid_resource_type():
+    payload = {
+        "resource_id": "TEST-INVALID-TYPE-001",
+        "resource_name": "Invalid-Type-Server",
+        "resource_type": "LAMBDA",
+        "region": "ap-south-1",
+        "status": "running",
+        "cpu_usage": 50
+    }
+
+    response = client.post(
+        "/api/v1/resources/",
+        json=payload
+    )
 
     assert response.status_code == 422
+
+def test_missing_resource_returns_404():
+    response = client.get(
+        "/api/v1/resources/RESOURCE-DOES-NOT-EXIST"
+    )
+
+    assert response.status_code == 404
