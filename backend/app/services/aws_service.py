@@ -1,5 +1,5 @@
-
 import boto3
+from datetime import datetime, timedelta, timezone
 
 
 def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
@@ -35,3 +35,48 @@ def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
                 })
 
     return instances
+
+def get_ec2_cpu_utilization(
+    instance_id: str,
+    region: str = "us-east-1",
+    hours: int = 1,
+) -> list[dict]:
+    """Retrieve EC2 CPU utilization metrics from CloudWatch."""
+    if hours < 1 or hours > 24:
+        raise ValueError("hours must be between 1 and 24")
+
+    cloudwatch = boto3.client("cloudwatch", region_name=region)
+
+    end_time = datetime.now(timezone.utc)
+    start_time = end_time - timedelta(hours=hours)
+
+    response = cloudwatch.get_metric_statistics(
+        Namespace="AWS/EC2",
+        MetricName="CPUUtilization",
+        Dimensions=[
+            {
+                "Name": "InstanceId",
+                "Value": instance_id,
+            }
+        ],
+        StartTime=start_time,
+        EndTime=end_time,
+        Period=300,
+        Statistics=["Average"],
+        Unit="Percent",
+    )
+
+    datapoints = sorted(
+        response.get("Datapoints", []),
+        key=lambda point: point["Timestamp"],
+    )
+
+    return [
+        {
+            "timestamp": point["Timestamp"].isoformat(),
+            "cpu_utilization": point["Average"],
+            "unit": point.get("Unit", "Percent"),
+        }
+        for point in datapoints
+    ]
+

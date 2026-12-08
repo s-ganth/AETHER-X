@@ -2,7 +2,12 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
-from app.services.aws_service import list_ec2_instances
+import pytest
+
+from app.services.aws_service import (
+    get_ec2_cpu_utilization,
+    list_ec2_instances,
+)
 
 
 @patch("app.services.aws_service.boto3.client")
@@ -60,3 +65,47 @@ def test_list_ec2_instances_returns_empty_list(mock_boto_client):
     result = list_ec2_instances()
 
     assert result == []
+
+
+@patch("app.services.aws_service.boto3.client")
+def test_get_ec2_cpu_utilization_returns_sorted_metrics(mock_boto_client):
+    mock_cloudwatch = MagicMock()
+    mock_boto_client.return_value = mock_cloudwatch
+
+    mock_cloudwatch.get_metric_statistics.return_value = {
+        "Datapoints": [
+            {
+                "Timestamp": datetime(
+                    2026, 1, 1, 10, 10, tzinfo=timezone.utc
+                ),
+                "Average": 35.5,
+                "Unit": "Percent",
+            },
+            {
+                "Timestamp": datetime(
+                    2026, 1, 1, 10, 5, tzinfo=timezone.utc
+                ),
+                "Average": 20.0,
+                "Unit": "Percent",
+            },
+        ]
+    }
+
+    result = get_ec2_cpu_utilization("i-test123")
+
+    assert len(result) == 2
+    assert result[0]["cpu_utilization"] == 20.0
+    assert result[1]["cpu_utilization"] == 35.5
+
+    mock_boto_client.assert_called_once_with(
+        "cloudwatch",
+        region_name="us-east-1",
+    )
+
+
+def test_get_ec2_cpu_utilization_rejects_invalid_hours():
+    with pytest.raises(ValueError):
+        get_ec2_cpu_utilization("i-test123", hours=0)
+
+    with pytest.raises(ValueError):
+        get_ec2_cpu_utilization("i-test123", hours=25)
