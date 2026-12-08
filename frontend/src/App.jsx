@@ -61,7 +61,6 @@ function App() {
         const currentUser = await getCurrentUser()
         authenticatedUser = currentUser
 
-        // Keep the authenticated user even if profile lookup fails.
         setUser({
           ...currentUser,
           displayName: 'Account',
@@ -85,11 +84,19 @@ function App() {
         }
 
         const session = await fetchAuthSession()
+
+        console.log(
+          'Access token available:',
+          !!session.tokens?.accessToken,
+        )
+
         const accessToken = session.tokens?.accessToken?.toString()
 
         if (!accessToken) {
           throw new Error('Access token is missing.')
         }
+
+        
 
         const response = await fetch(`${API_BASE_URL}/api/me`, {
           headers: {
@@ -133,7 +140,7 @@ function App() {
 
   async function handleSignOut() {
     try {
-      await signOut()
+      await signOut({ global: true })
       setUser(null)
       setResources([])
       setBackendStatus('Disconnected')

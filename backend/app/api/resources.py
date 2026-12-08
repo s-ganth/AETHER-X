@@ -6,6 +6,7 @@ from app.database import get_db
 from app.models import ResourceDB
 from app.schemas import CloudResource, ResourceUpdate
 from app.api.auth import get_current_user
+from app.services.aws_service import list_ec2_instances
 
 
 router = APIRouter(
@@ -39,6 +40,29 @@ def get_resources(
             for r in results
         ],
     }
+
+
+# AWS: Discover EC2 instances
+@router.get("/aws/ec2")
+def get_aws_ec2_instances(
+    region: str = Query(default="us-east-1"),
+):
+    try:
+        instances = list_ec2_instances(region=region)
+
+        return {
+            "cloud_provider": "AWS",
+            "service": "EC2",
+            "region": region,
+            "total": len(instances),
+            "instances": instances,
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve AWS EC2 instances.",
+        )
 
 
 # READ: Get one resource
