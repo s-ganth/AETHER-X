@@ -18,11 +18,17 @@ function getResourceStatus(resource) {
 function App() {
   const [user, setUser] = useState(null)
   const [backendStatus, setBackendStatus] = useState('Checking...')
+
   const [resources, setResources] = useState([])
   const [resourceLoading, setResourceLoading] = useState(false)
+  const [resourceError, setResourceError] = useState('')
+
+  const [awsInstances, setAwsInstances] = useState([])
+  const [awsLoading, setAwsLoading] = useState(false)
+  const [awsError, setAwsError] = useState('')
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [resourceError, setResourceError] = useState('')
 
   const loadResources = useCallback(async (accessToken) => {
     setResourceLoading(true)
@@ -50,6 +56,38 @@ function App() {
       setResourceError(err.message)
     } finally {
       setResourceLoading(false)
+    }
+  }, [])
+
+  const loadAwsInstances = useCallback(async (accessToken) => {
+    setAwsLoading(true)
+    setAwsError('')
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/resources/aws/ec2?region=us-east-1`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      if (!response.ok) {
+        throw new Error(`AWS EC2 API failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+
+      setAwsInstances(
+        Array.isArray(data.instances) ? data.instances : [],
+      )
+    } catch (err) {
+      console.error('AWS EC2 loading:', err)
+      setAwsError(err.message)
+    } finally {
+      setAwsLoading(false)
     }
   }, [])
 
@@ -84,19 +122,11 @@ function App() {
         }
 
         const session = await fetchAuthSession()
-
-        console.log(
-          'Access token available:',
-          !!session.tokens?.accessToken,
-        )
-
         const accessToken = session.tokens?.accessToken?.toString()
 
         if (!accessToken) {
           throw new Error('Access token is missing.')
         }
-
-        
 
         const response = await fetch(`${API_BASE_URL}/api/me`, {
           headers: {
@@ -111,7 +141,11 @@ function App() {
         }
 
         setBackendStatus('Connected')
-        await loadResources(accessToken)
+
+        await Promise.all([
+          loadResources(accessToken),
+          loadAwsInstances(accessToken),
+        ])
       } catch (err) {
         console.error('Authentication check:', err)
 
@@ -127,7 +161,7 @@ function App() {
     }
 
     checkAuthentication()
-  }, [loadResources])
+  }, [loadResources, loadAwsInstances])
 
   async function handleSignIn() {
     try {
@@ -141,11 +175,14 @@ function App() {
   async function handleSignOut() {
     try {
       await signOut({ global: true })
+
       setUser(null)
       setResources([])
+      setAwsInstances([])
       setBackendStatus('Disconnected')
       setError('')
       setResourceError('')
+      setAwsError('')
     } catch (err) {
       setError(err.message)
     }
@@ -160,7 +197,10 @@ function App() {
         throw new Error('Access token is missing.')
       }
 
-      await loadResources(accessToken)
+      await Promise.all([
+        loadResources(accessToken),
+        loadAwsInstances(accessToken),
+      ])
     } catch (err) {
       setResourceError(err.message)
     }
@@ -233,6 +273,9 @@ function App() {
           <a className="nav-item" href="#resources">
             <span>▦</span> Cloud resources
           </a>
+          <a className="nav-item" href="#aws-ec2">
+            <span>☁</span> AWS EC2
+          </a>
           <a className="nav-item" href="#monitoring">
             <span>◉</span> Monitoring
           </a>
@@ -284,9 +327,11 @@ function App() {
           <button
             className="refresh-button"
             onClick={handleRefresh}
-            disabled={resourceLoading}
+            disabled={resourceLoading || awsLoading}
           >
-            {resourceLoading ? 'Refreshing...' : '↻ Refresh data'}
+            {resourceLoading || awsLoading
+              ? 'Refreshing...'
+              : '↻ Refresh data'}
           </button>
         </section>
 
@@ -322,8 +367,8 @@ function App() {
         <section className="content-card" id="resources">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">INFRASTRUCTURE</p>
-              <h2>Cloud resources</h2>
+              <p className="eyebrow">APPLICATION DATABASE</p>
+              <h2>Registered resources</h2>
             </div>
             <span className="resource-count">
               {resources.length} resources
@@ -338,15 +383,15 @@ function App() {
 
           {resourceLoading ? (
             <div className="empty-state">
-              <p>Loading cloud resources...</p>
+              <p>Loading registered resources...</p>
             </div>
           ) : resources.length === 0 ? (
             <div className="empty-state">
               <div className="empty-icon">▦</div>
-              <h3>No cloud resources yet</h3>
+              <h3>No registered resources yet</h3>
               <p>
-                Your backend is connected, but no resources have been
-                registered. Add resources through the API to see them here.
+                No application resources have been registered through
+                the AETHER-X API.
               </p>
             </div>
           ) : (
@@ -390,12 +435,83 @@ function App() {
           )}
         </section>
 
+        <section className="content-card" id="aws-ec2">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">AWS CLOUD DISCOVERY</p>
+              <h2>EC2 Instances</h2>
+              <p className="placeholder-text">
+                AWS region: us-east-1
+              </p>
+            </div>
+            <span className="resource-count">
+              {awsInstances.length} instances
+            </span>
+          </div>
+
+          {awsError && (
+            <div className="notice error-message" role="alert">
+              {awsError}
+            </div>
+          )}
+
+          {awsLoading ? (
+            <div className="empty-state">
+              <p>Discovering AWS EC2 instances...</p>
+            </div>
+          ) : awsInstances.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-icon">☁</div>
+              <h3>No EC2 instances found</h3>
+              <p>
+                AWS connection returned successfully, but no EC2
+                instances were found in us-east-1.
+              </p>
+            </div>
+          ) : (
+            <div className="table-wrapper">
+              <table className="resource-table">
+                <thead>
+                  <tr>
+                    <th>Instance name</th>
+                    <th>Instance ID</th>
+                    <th>Type</th>
+                    <th>State</th>
+                    <th>Availability Zone</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {awsInstances.map((instance) => (
+                    <tr key={instance.instance_id}>
+                      <td>{instance.name || 'Unnamed'}</td>
+                      <td>{instance.instance_id}</td>
+                      <td>{instance.instance_type || 'Unknown'}</td>
+                      <td>
+                        <span
+                          className={`status-badge ${String(
+                            instance.state || 'unknown',
+                          ).toLowerCase()}`}
+                        >
+                          {instance.state || 'Unknown'}
+                        </span>
+                      </td>
+                      <td>
+                        {instance.availability_zone || 'Unknown'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
         <section className="secondary-grid">
           <article className="content-card" id="monitoring">
             <p className="eyebrow">OBSERVABILITY</p>
             <h2>Monitoring</h2>
             <p className="placeholder-text">
-              CloudWatch integration is planned for a future development step.
+              CloudWatch CPU metrics will be connected in Day 16.
             </p>
           </article>
           <article className="content-card" id="cost">
