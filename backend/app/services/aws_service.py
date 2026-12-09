@@ -1,3 +1,4 @@
+
 import boto3
 from datetime import datetime, timedelta, timezone
 
@@ -15,7 +16,7 @@ def list_available_regions(region: str = "us-east-1") -> list[str]:
 
 
 def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
-    """Return EC2 instance details using the configured AWS credentials."""
+    """Return EC2 instances in the selected AWS region."""
     ec2 = boto3.client("ec2", region_name=region)
     paginator = ec2.get_paginator("describe_instances")
 
@@ -47,6 +48,66 @@ def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
                 })
 
     return instances
+
+
+def get_ec2_instance_details(
+    instance_id: str,
+    region: str = "us-east-1",
+) -> dict | None:
+    """Return detailed information for one EC2 instance."""
+    ec2 = boto3.client("ec2", region_name=region)
+    response = ec2.describe_instances(InstanceIds=[instance_id])
+
+    reservations = response.get("Reservations", [])
+
+    for reservation in reservations:
+        for instance in reservation.get("Instances", []):
+            tags = {
+                tag["Key"]: tag["Value"]
+                for tag in instance.get("Tags", [])
+            }
+
+            security_groups = [
+                {
+                    "group_id": group.get("GroupId"),
+                    "group_name": group.get("GroupName"),
+                }
+                for group in instance.get("SecurityGroups", [])
+            ]
+
+            placement = instance.get("Placement", {})
+            state = instance.get("State", {})
+            monitoring = instance.get("Monitoring", {})
+
+            launch_time = instance.get("LaunchTime")
+
+            return {
+                "instance_id": instance.get("InstanceId"),
+                "name": tags.get("Name", "Unnamed"),
+                "instance_type": instance.get("InstanceType"),
+                "state": state.get("Name"),
+                "availability_zone": placement.get("AvailabilityZone"),
+                "launch_time": (
+                    launch_time.isoformat() if launch_time else None
+                ),
+                "private_ip_address": instance.get("PrivateIpAddress"),
+                "public_ip_address": instance.get("PublicIpAddress"),
+                "private_dns_name": instance.get("PrivateDnsName"),
+                "public_dns_name": instance.get("PublicDnsName"),
+                "vpc_id": instance.get("VpcId"),
+                "subnet_id": instance.get("SubnetId"),
+                "platform": instance.get("Platform"),
+                "platform_details": instance.get("PlatformDetails"),
+                "architecture": instance.get("Architecture"),
+                "key_name": instance.get("KeyName"),
+                "monitoring_state": monitoring.get("State"),
+                "root_device_type": instance.get("RootDeviceType"),
+                "root_device_name": instance.get("RootDeviceName"),
+                "security_groups": security_groups,
+                "tags": tags,
+            }
+
+    return None
 
 
 def get_ec2_cpu_utilization(
