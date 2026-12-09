@@ -6,7 +6,10 @@ from app.database import get_db
 from app.models import ResourceDB
 from app.schemas import CloudResource, ResourceUpdate
 from app.api.auth import get_current_user
-from app.services.aws_service import list_ec2_instances
+from app.services.aws_service import (
+    list_ec2_instances,
+    get_ec2_cpu_utilization,
+)
 
 
 router = APIRouter(
@@ -62,6 +65,52 @@ def get_aws_ec2_instances(
         raise HTTPException(
             status_code=502,
             detail="Unable to retrieve AWS EC2 instances.",
+        )
+
+
+# AWS: Get EC2 CPU utilization
+@router.get("/aws/ec2/{instance_id}/cpu")
+def get_aws_ec2_cpu_metrics(
+    instance_id: str,
+    region: str = Query(default="us-east-1"),
+    hours: int = Query(default=1, ge=1, le=24),
+):
+    # Validate EC2 instance ID format
+    if (
+        not instance_id.startswith("i-")
+        or len(instance_id) not in (10, 19)
+        or any(
+            char not in "0123456789abcdef"
+            for char in instance_id[2:].lower()
+        )
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid EC2 instance ID.",
+        )
+
+    try:
+        datapoints = get_ec2_cpu_utilization(
+            instance_id=instance_id,
+            region=region,
+            hours=hours,
+        )
+
+        return {
+            "cloud_provider": "AWS",
+            "service": "EC2",
+            "instance_id": instance_id,
+            "region": region,
+            "metric": "CPUUtilization",
+            "hours": hours,
+            "total_datapoints": len(datapoints),
+            "datapoints": datapoints,
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve EC2 CPU metrics from CloudWatch.",
         )
 
 

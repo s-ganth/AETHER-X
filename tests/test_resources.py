@@ -1,5 +1,7 @@
 
 import pytest
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -233,3 +235,104 @@ def test_unhandled_exception_returns_generic_500():
         "error": "Internal Server Error",
         "message": "An unexpected error occurred.",
     }
+
+
+# AWS CLOUDWATCH CPU API TESTS
+
+def test_get_ec2_cpu_metrics_success():
+    expected_datapoints = [
+        {
+            "timestamp": "2026-12-08T10:00:00+00:00",
+            "cpu_utilization": 35.5,
+            "unit": "Percent",
+        }
+    ]
+
+    with patch(
+        "app.api.resources.get_ec2_cpu_utilization",
+        return_value=expected_datapoints,
+    ) as mock_cpu:
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/cpu",
+            params={"hours": 1},
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["cloud_provider"] == "AWS"
+    assert data["service"] == "EC2"
+    assert data["instance_id"] == "i-12345678"
+    assert data["region"] == "us-east-1"
+    assert data["metric"] == "CPUUtilization"
+    assert data["hours"] == 1
+    assert data["total_datapoints"] == 1
+    assert data["datapoints"] == expected_datapoints
+
+    mock_cpu.assert_called_once_with(
+        instance_id="i-12345678",
+        region="us-east-1",
+        hours=1,
+    )
+
+
+def test_get_ec2_cpu_metrics_empty_datapoints():
+    with patch(
+        "app.api.resources.get_ec2_cpu_utilization",
+        return_value=[],
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/cpu"
+        )
+
+    assert response.status_code == 200
+    assert response.json()["total_datapoints"] == 0
+    assert response.json()["datapoints"] == []
+
+
+def test_get_ec2_cpu_metrics_invalid_instance_id():
+    response = client.get(
+        "/api/v1/resources/aws/ec2/invalid-instance/cpu"
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("hours", [0, 25])
+def test_get_ec2_cpu_metrics_invalid_hours(hours):
+    response = client.get(
+        "/api/v1/resources/aws/ec2/i-12345678/cpu",
+        params={"hours": hours},
+    )
+
+    assert response.status_code == 422
+
+
+def test_get_ec2_cpu_metrics_aws_failure():
+    with patch(
+        "app.api.resources.get_ec2_cpu_utilization",
+        side_effect=Exception("AWS internal error"),
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/cpu"
+        )
+
+    assert response.status_code == 502
+
+    assert response.json() == {
+        "detail": (
+            "Unable to retrieve EC2 CPU metrics from CloudWatch."
+        )
+    }
+
+
+def test_get_ec2_cpu_metrics_requires_authentication():
+    test_app = create_app(initialize_database=False)
+
+    with TestClient(test_app) as test_client:
+        response = test_client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/cpu"
+        )
+
+    assert response.status_code == 401
