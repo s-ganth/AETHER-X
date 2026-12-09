@@ -15,6 +15,113 @@ function getResourceStatus(resource) {
   return String(resource.status || 'Unknown').toLowerCase()
 }
 
+function CpuChart({ datapoints }) {
+  const width = 720
+  const height = 250
+  const padding = 42
+  const chartWidth = width - padding * 2
+  const chartHeight = height - padding * 2
+
+  const coordinates = datapoints.map((point, index) => {
+    const value = Math.min(
+      100,
+      Math.max(0, Number(point.cpu_utilization) || 0),
+    )
+    const x = padding + (
+      datapoints.length === 1
+        ? chartWidth / 2
+        : (index / (datapoints.length - 1)) * chartWidth
+    )
+    const y = padding + chartHeight - (value / 100) * chartHeight
+
+    return { x, y, value, timestamp: point.timestamp }
+  })
+
+  const linePoints = coordinates
+    .map((point) => `${point.x},${point.y}`)
+    .join(' ')
+
+  const formatTime = (timestamp) => {
+    if (!timestamp) return '—'
+    const date = new Date(timestamp)
+    return Number.isNaN(date.getTime())
+      ? '—'
+      : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+
+  return (
+    <div className="cpu-chart-container">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label="EC2 CPU utilization over time"
+        style={{ width: '100%', height: 'auto', display: 'block' }}
+      >
+        {[0, 25, 50, 75, 100].map((value) => {
+          const y = padding + chartHeight - (value / 100) * chartHeight
+          return (
+            <g key={value}>
+              <line
+                x1={padding}
+                y1={y}
+                x2={width - padding}
+                y2={y}
+                stroke="currentColor"
+                opacity="0.14"
+                strokeDasharray="4 5"
+              />
+              <text
+                x={padding - 10}
+                y={y + 4}
+                textAnchor="end"
+                fontSize="11"
+                fill="currentColor"
+                opacity="0.7"
+              >
+                {value}%
+              </text>
+            </g>
+          )
+        })}
+        {coordinates.length > 1 && (
+          <polyline
+            points={linePoints}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {coordinates.map((point, index) => (
+          <circle
+            key={`${point.timestamp || 'point'}-${index}`}
+            cx={point.x}
+            cy={point.y}
+            r="4"
+            fill="#38bdf8"
+          >
+            <title>{`${point.value.toFixed(1)}% at ${formatTime(point.timestamp)}`}</title>
+          </circle>
+        ))}
+      </svg>
+      <div
+        className="cpu-chart-time-labels"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          padding: '0 5.8%',
+          fontSize: '12px',
+          opacity: 0.7,
+        }}
+      >
+        <span>{formatTime(datapoints[0]?.timestamp)}</span>
+        <span>{formatTime(datapoints[datapoints.length - 1]?.timestamp)}</span>
+      </div>
+    </div>
+  )
+}
+
 function App() {
   const [user, setUser] = useState(null)
   const [backendStatus, setBackendStatus] = useState('Checking...')
@@ -26,6 +133,13 @@ function App() {
   const [awsInstances, setAwsInstances] = useState([])
   const [awsLoading, setAwsLoading] = useState(false)
   const [awsError, setAwsError] = useState('')
+
+  const [selectedInstanceId, setSelectedInstanceId] = useState('')
+  const [selectedHours, setSelectedHours] = useState(1)
+  const [cpuDatapoints, setCpuDatapoints] = useState([])
+  const [cpuLoading, setCpuLoading] = useState(false)
+  const [cpuError, setCpuError] = useState('')
+  const [cpuRefreshKey, setCpuRefreshKey] = useState(0)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -79,10 +193,17 @@ function App() {
       }
 
       const data = await response.json()
+      const instances = Array.isArray(data.instances) ? data.instances : []
 
-      setAwsInstances(
-        Array.isArray(data.instances) ? data.instances : [],
-      )
+      setAwsInstances(instances)
+      setSelectedInstanceId((currentInstanceId) => {
+        const currentStillExists = instances.some(
+          (instance) => instance.instance_id === currentInstanceId,
+        )
+        return currentStillExists
+          ? currentInstanceId
+          : instances[0]?.instance_id || ''
+      })
     } catch (err) {
       console.error('AWS EC2 loading:', err)
       setAwsError(err.message)
@@ -163,6 +284,72 @@ function App() {
     checkAuthentication()
   }, [loadResources, loadAwsInstances])
 
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadCpuMetrics() {
+      if (!selectedInstanceId) {
+        setCpuDatapoints([])
+        setCpuError('')
+        setCpuLoading(false)
+        return
+      }
+
+      setCpuLoading(true)
+      setCpuError('')
+
+      try {
+        const session = await fetchAuthSession()
+        const accessToken = session.tokens?.accessToken?.toString()
+
+        if (!accessToken) {
+          throw new Error('Access token is missing.')
+        }
+
+        const query = new URLSearchParams({
+          region: 'us-east-1',
+          hours: String(selectedHours),
+        })
+        const response = await fetch(
+          `${API_BASE_URL}/api/v1/resources/aws/ec2/${encodeURIComponent(selectedInstanceId)}/cpu?${query}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          },
+        )
+
+        if (!response.ok) {
+          throw new Error(`CloudWatch CPU API failed (${response.status}).`)
+        }
+
+        const data = await response.json()
+        if (!cancelled) {
+          setCpuDatapoints(
+            Array.isArray(data.datapoints) ? data.datapoints : [],
+          )
+        }
+      } catch (err) {
+        console.error('CloudWatch CPU metrics:', err)
+        if (!cancelled) {
+          setCpuDatapoints([])
+          setCpuError(err.message || 'Unable to load CPU metrics.')
+        }
+      } finally {
+        if (!cancelled) {
+          setCpuLoading(false)
+        }
+      }
+    }
+
+    loadCpuMetrics()
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedInstanceId, selectedHours, cpuRefreshKey])
+
   async function handleSignIn() {
     try {
       setError('')
@@ -179,6 +366,9 @@ function App() {
       setUser(null)
       setResources([])
       setAwsInstances([])
+      setSelectedInstanceId('')
+      setCpuDatapoints([])
+      setCpuError('')
       setBackendStatus('Disconnected')
       setError('')
       setResourceError('')
@@ -197,6 +387,7 @@ function App() {
         throw new Error('Access token is missing.')
       }
 
+      setCpuRefreshKey((current) => current + 1)
       await Promise.all([
         loadResources(accessToken),
         loadAwsInstances(accessToken),
@@ -327,9 +518,9 @@ function App() {
           <button
             className="refresh-button"
             onClick={handleRefresh}
-            disabled={resourceLoading || awsLoading}
+            disabled={resourceLoading || awsLoading || cpuLoading}
           >
-            {resourceLoading || awsLoading
+            {resourceLoading || awsLoading || cpuLoading
               ? 'Refreshing...'
               : '↻ Refresh data'}
           </button>
@@ -506,14 +697,137 @@ function App() {
           )}
         </section>
 
+        <section className="content-card" id="monitoring">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">OBSERVABILITY · AMAZON CLOUDWATCH</p>
+              <h2>EC2 CPU monitoring</h2>
+              <p className="placeholder-text">
+                CPU utilization for the selected EC2 instance · us-east-1
+              </p>
+            </div>
+            <span className="resource-count">
+              {cpuDatapoints.length} data points
+            </span>
+          </div>
+
+          <div
+            className="cpu-monitoring-controls"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              margin: '18px 0',
+            }}
+          >
+            <label style={{ display: 'grid', gap: '6px', minWidth: '220px' }}>
+              <span className="metric-label">EC2 instance</span>
+              <select
+                value={selectedInstanceId}
+                onChange={(event) => setSelectedInstanceId(event.target.value)}
+                disabled={awsLoading || awsInstances.length === 0}
+                style={{ padding: '10px', borderRadius: '8px', maxWidth: '100%' }}
+              >
+                {awsInstances.length === 0 ? (
+                  <option value="">No EC2 instances available</option>
+                ) : (
+                  awsInstances.map((instance) => (
+                    <option key={instance.instance_id} value={instance.instance_id}>
+                      {instance.name || 'Unnamed'} ({instance.instance_id})
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+
+            <label style={{ display: 'grid', gap: '6px', minWidth: '140px' }}>
+              <span className="metric-label">Time range</span>
+              <select
+                value={selectedHours}
+                onChange={(event) => setSelectedHours(Number(event.target.value))}
+                style={{ padding: '10px', borderRadius: '8px' }}
+              >
+                <option value={1}>Last 1 hour</option>
+                <option value={3}>Last 3 hours</option>
+                <option value={6}>Last 6 hours</option>
+                <option value={24}>Last 24 hours</option>
+              </select>
+            </label>
+          </div>
+
+          {cpuError && (
+            <div className="notice error-message" role="alert">
+              {cpuError}
+            </div>
+          )}
+
+          {awsLoading || cpuLoading ? (
+            <div className="empty-state">
+              <p>{awsLoading ? 'Loading EC2 instances...' : 'Loading CloudWatch CPU metrics...'}</p>
+            </div>
+          ) : awsError ? (
+            <div className="empty-state">
+              <h3>EC2 discovery unavailable</h3>
+              <p>Resolve the AWS EC2 discovery error before loading CPU metrics.</p>
+            </div>
+          ) : awsInstances.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-icon">◉</div>
+              <h3>No EC2 instance available for monitoring</h3>
+              <p>
+                AWS discovery returned zero instances in us-east-1. CPU metrics
+                will appear here when an EC2 instance is available. No sample
+                values are being presented as live AWS data.
+              </p>
+            </div>
+          ) : cpuDatapoints.length === 0 ? (
+            <div className="empty-state">
+              <h3>No CloudWatch datapoints returned</h3>
+              <p>
+                The instance was found, but CloudWatch returned no CPU data for
+                this time range. Try a longer range or check whether the
+                instance has published monitoring metrics.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="metrics-grid">
+                <article className="metric-card">
+                  <span className="metric-label">Latest CPU</span>
+                  <strong>
+                    {Number(cpuDatapoints[cpuDatapoints.length - 1].cpu_utilization).toFixed(1)}%
+                  </strong>
+                  <small>Most recent datapoint</small>
+                </article>
+                <article className="metric-card">
+                  <span className="metric-label">Average CPU</span>
+                  <strong>
+                    {(cpuDatapoints.reduce(
+                      (total, point) => total + Number(point.cpu_utilization || 0),
+                      0,
+                    ) / cpuDatapoints.length).toFixed(1)}%
+                  </strong>
+                  <small>Selected time range</small>
+                </article>
+                <article className="metric-card">
+                  <span className="metric-label">Peak CPU</span>
+                  <strong>
+                    {Math.max(
+                      ...cpuDatapoints.map((point) => Number(point.cpu_utilization || 0)),
+                    ).toFixed(1)}%
+                  </strong>
+                  <small>Selected time range</small>
+                </article>
+              </div>
+              <CpuChart datapoints={cpuDatapoints} />
+              <p className="placeholder-text">
+                Source: AWS CloudWatch · Metric: CPUUtilization · Unit: Percent
+              </p>
+            </>
+          )}
+        </section>
+
         <section className="secondary-grid">
-          <article className="content-card" id="monitoring">
-            <p className="eyebrow">OBSERVABILITY</p>
-            <h2>Monitoring</h2>
-            <p className="placeholder-text">
-              CloudWatch CPU metrics will be connected in Day 16.
-            </p>
-          </article>
           <article className="content-card" id="cost">
             <p className="eyebrow">FINOPS</p>
             <h2>Cost intelligence</h2>
