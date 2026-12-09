@@ -13,6 +13,7 @@ from app.services.aws_service import (
     list_available_regions,
     list_ec2_instances,
     get_ec2_instance_details,
+    get_ec2_instance_status,
     get_ec2_cpu_utilization,
 )
 
@@ -142,6 +143,64 @@ def get_aws_ec2_instances(
         _raise_aws_http_error(exc, "retrieve AWS EC2 instances")
     except Exception as exc:
         _raise_aws_http_error(exc, "retrieve AWS EC2 instances")
+
+
+# AWS: Get EC2 status checks
+@router.get("/aws/ec2/{instance_id}/status")
+def get_aws_ec2_instance_status(
+    instance_id: str,
+    region: str = Query(default="us-east-1", min_length=3, max_length=32),
+):
+    if not _is_valid_instance_id(instance_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid EC2 instance ID.",
+        )
+
+    try:
+        status = get_ec2_instance_status(
+            instance_id=instance_id,
+            region=region,
+        )
+
+        if status is None:
+            raise HTTPException(
+                status_code=404,
+                detail="EC2 instance status not found in the requested region.",
+            )
+
+        return {
+            "cloud_provider": "AWS",
+            "service": "EC2",
+            "region": region,
+            "instance_status": status,
+        }
+
+    except HTTPException:
+        raise
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code", "Unknown")
+
+        if error_code == "InvalidInstanceID.NotFound":
+            raise HTTPException(
+                status_code=404,
+                detail="EC2 instance not found in the requested region.",
+            ) from exc
+
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 instance status checks",
+        )
+    except BotoCoreError as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 instance status checks",
+        )
+    except Exception as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 instance status checks",
+        )
 
 
 # AWS: Get detailed information about one EC2 instance

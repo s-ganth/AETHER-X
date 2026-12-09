@@ -8,14 +8,17 @@ from fastapi.testclient import TestClient
 
 from app.api.auth import get_current_user
 from app.main import create_app
-from app.services.aws_service import get_ec2_instance_details
+from app.services.aws_service import (
+    get_ec2_instance_details,
+    get_ec2_instance_status,
+)
 
 
 @pytest.fixture()
 def client():
     test_app = create_app(initialize_database=False)
     test_app.dependency_overrides[get_current_user] = (
-        lambda: {"sub": "day19-test-user"}
+        lambda: {"sub": "day20-test-user"}
     )
 
     with TestClient(test_app) as test_client:
@@ -65,6 +68,55 @@ def aws_instance_response():
             }
         ]
     }
+
+
+@pytest.fixture()
+def aws_status_response():
+    return {
+        "InstanceStatuses": [
+            {
+                "InstanceId": "i-12345678",
+                "AvailabilityZone": "ap-south-1a",
+                "InstanceState": {
+                    "Code": 16,
+                    "Name": "running",
+                },
+                "SystemStatus": {
+                    "Status": "ok",
+                    "Details": [
+                        {
+                            "Name": "reachability",
+                            "Status": "passed",
+                        }
+                    ],
+                },
+                "InstanceStatus": {
+                    "Status": "impaired",
+                    "Details": [
+                        {
+                            "Name": "reachability",
+                            "Status": "failed",
+                        }
+                    ],
+                },
+                "Events": [
+                    {
+                        "Code": "system-maintenance",
+                        "Description": "Scheduled maintenance",
+                        "NotBefore": datetime(
+                            2026, 12, 10, tzinfo=timezone.utc
+                        ),
+                        "NotAfter": datetime(
+                            2026, 12, 11, tzinfo=timezone.utc
+                        ),
+                    }
+                ],
+            }
+        ]
+    }
+
+
+# DAY 19: EC2 INSTANCE DETAILS TESTS
 
 
 def test_instance_details_service_returns_expected_fields(
@@ -199,3 +251,185 @@ def test_instance_details_endpoint_maps_access_denied(client):
         )
 
     assert response.status_code == 403
+
+
+# DAY 20: EC2 INSTANCE STATUS SERVICE TESTS
+
+
+def test_instance_status_service_returns_expected_fields(
+    aws_status_response,
+):
+    with patch("app.services.aws_service.boto3.client") as mock_client:
+        mock_client.return_value.describe_instance_status.return_value = (
+            aws_status_response
+        )
+
+        result = get_ec2_instance_status(
+            "i-12345678",
+            region="ap-south-1",
+        )
+
+    assert result["instance_id"] == "i-12345678"
+    assert result["availability_zone"] == "ap-south-1a"
+    assert result["instance_state"]["name"] == "running"
+
+    assert result["system_status"]["status"] == "ok"
+    assert result["system_status"]["details"][0]["status"] == "passed"
+
+    assert result["instance_status"]["status"] == "impaired"
+    assert result["instance_status"]["details"][0]["status"] == "failed"
+
+    assert result["events"][0]["code"] == "system-maintenance"
+    assert result["events"][0]["not_before"] == (
+        "2026-12-10T00:00:00+00:00"
+    )
+
+    mock_client.assert_called_once_with(
+        "ec2",
+        region_name="ap-south-1",
+    )
+
+    mock_client.return_value.describe_instance_status.assert_called_once_with(
+        InstanceIds=["i-12345678"],
+        IncludeAllInstances=True,
+    )
+
+
+def test_instance_status_service_returns_none_when_empty():
+    with patch("app.services.aws_service.boto3.client") as mock_client:
+        mock_client.return_value.describe_instance_status.return_value = {
+            "InstanceStatuses": []
+        }
+
+        result = get_ec2_instance_status("i-12345678")
+
+    assert result is None
+
+
+# DAY 20: EC2 INSTANCE STATUS API TESTS
+
+
+def test_instance_status_endpoint_returns_status(
+    client,
+    aws_status_response,
+):
+    expected_status = {
+        "instance_id": "i-12345678",
+        "availability_zone": "ap-south-1a",
+        "instance_state": {
+            "code": 16,
+            "name": "running",
+        },
+        "system_status": {
+            "status": "ok",
+            "details": [
+                {"name": "reachability", "status": "passed"}
+            ],
+        },
+        "instance_status": {
+            "status": "impaired",
+            "details": [
+                {"name": "reachability", "status": "failed"}
+            ],
+        },
+        "events": [],
+    }
+
+    with patch(
+        "app.api.resources.get_ec2_instance_status",
+        return_value=expected_status,
+    ) as mocked_status:
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/status",
+            params={"region": "ap-south-1"},
+        )
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert body["cloud_provider"] == "AWS"
+    assert body["service"] == "EC2"
+    assert body["region"] == "ap-south-1"
+    assert body["instance_status"]["system_status"]["status"] == "ok"
+    assert body["instance_status"]["instance_status"]["status"] == "impaired"
+
+    mocked_status.assert_called_once_with(
+        instance_id="i-12345678",
+        region="ap-south-1",
+    )
+
+
+def test_instance_status_endpoint_returns_404_when_missing(client):
+    with patch(
+        "app.api.resources.get_ec2_instance_status",
+        return_value=None,
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/status"
+        )
+
+    assert response.status_code == 404
+
+
+def test_instance_status_endpoint_rejects_invalid_id(client):
+    response = client.get(
+        "/api/v1/resources/aws/ec2/not-an-instance/status"
+    )
+
+    assert response.status_code == 422
+
+
+def test_instance_status_endpoint_maps_not_found_aws_error(client):
+    error = ClientError(
+        {
+            "Error": {
+                "Code": "InvalidInstanceID.NotFound",
+                "Message": "Instance not found",
+            }
+        },
+        "DescribeInstanceStatus",
+    )
+
+    with patch(
+        "app.api.resources.get_ec2_instance_status",
+        side_effect=error,
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/status"
+        )
+
+    assert response.status_code == 404
+
+
+def test_instance_status_endpoint_maps_access_denied(client):
+    error = ClientError(
+        {
+            "Error": {
+                "Code": "UnauthorizedOperation",
+                "Message": "Not authorized",
+            }
+        },
+        "DescribeInstanceStatus",
+    )
+
+    with patch(
+        "app.api.resources.get_ec2_instance_status",
+        side_effect=error,
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/status"
+        )
+
+    assert response.status_code == 403
+
+
+def test_instance_status_endpoint_requires_authentication():
+    test_app = create_app(initialize_database=False)
+
+    with TestClient(test_app) as unauthenticated_client:
+        response = unauthenticated_client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/status"
+        )
+
+    assert response.status_code == 401

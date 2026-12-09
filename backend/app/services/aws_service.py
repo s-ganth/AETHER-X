@@ -110,6 +110,73 @@ def get_ec2_instance_details(
     return None
 
 
+def get_ec2_instance_status(
+    instance_id: str,
+    region: str = "us-east-1",
+) -> dict | None:
+    """Retrieve EC2 system and instance status checks."""
+    ec2 = boto3.client("ec2", region_name=region)
+
+    response = ec2.describe_instance_status(
+        InstanceIds=[instance_id],
+        IncludeAllInstances=True,
+    )
+
+    status_items = response.get("InstanceStatuses", [])
+
+    if not status_items:
+        return None
+
+    item = status_items[0]
+
+    def extract_status(status_data: dict) -> dict:
+        return {
+            "status": status_data.get("Status", "unknown"),
+            "details": [
+                {
+                    "name": detail.get("Name"),
+                    "status": detail.get("Status"),
+                }
+                for detail in status_data.get("Details", [])
+            ],
+        }
+
+    instance_state = item.get("InstanceState", {})
+    events = [
+        {
+            "code": event.get("Code"),
+            "description": event.get("Description"),
+            "not_before": (
+                event["NotBefore"].isoformat()
+                if event.get("NotBefore")
+                else None
+            ),
+            "not_after": (
+                event["NotAfter"].isoformat()
+                if event.get("NotAfter")
+                else None
+            ),
+        }
+        for event in item.get("Events", [])
+    ]
+
+    return {
+        "instance_id": item.get("InstanceId"),
+        "availability_zone": item.get("AvailabilityZone"),
+        "instance_state": {
+            "code": instance_state.get("Code"),
+            "name": instance_state.get("Name"),
+        },
+        "system_status": extract_status(
+            item.get("SystemStatus", {})
+        ),
+        "instance_status": extract_status(
+            item.get("InstanceStatus", {})
+        ),
+        "events": events,
+    }
+
+
 def get_ec2_cpu_utilization(
     instance_id: str,
     region: str = "us-east-1",
