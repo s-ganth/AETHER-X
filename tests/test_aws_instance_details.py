@@ -11,6 +11,7 @@ from app.main import create_app
 from app.services.aws_service import (
     get_ec2_instance_details,
     get_ec2_instance_status,
+    get_ec2_cloudwatch_metrics,
 )
 
 
@@ -18,7 +19,7 @@ from app.services.aws_service import (
 def client():
     test_app = create_app(initialize_database=False)
     test_app.dependency_overrides[get_current_user] = (
-        lambda: {"sub": "day20-test-user"}
+        lambda: {"sub": "day21-test-user"}
     )
 
     with TestClient(test_app) as test_client:
@@ -430,6 +431,163 @@ def test_instance_status_endpoint_requires_authentication():
     with TestClient(test_app) as unauthenticated_client:
         response = unauthenticated_client.get(
             "/api/v1/resources/aws/ec2/i-12345678/status"
+        )
+
+    assert response.status_code == 401
+
+
+# DAY 21: EC2 CLOUDWATCH MULTI-METRIC API TESTS
+
+
+def test_ec2_metrics_endpoint_returns_basic_monitoring_metrics(client):
+    expected_metrics = {
+        "cpu_utilization": [
+            {
+                "timestamp": "2026-12-09T10:00:00+00:00",
+                "value": 25.5,
+                "unit": "Percent",
+            }
+        ],
+        "network_in": [],
+        "network_out": [],
+        "status_check_failed": [],
+        "status_check_failed_instance": [],
+        "status_check_failed_system": [],
+    }
+
+    with patch(
+        "app.api.resources.get_ec2_instance_details",
+        return_value={
+            "instance_id": "i-12345678",
+            "monitoring_state": "disabled",
+        },
+    ), patch(
+        "app.api.resources.get_ec2_cloudwatch_metrics",
+        return_value={"metrics": expected_metrics},
+    ) as mocked_metrics:
+
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/metrics",
+            params={
+                "region": "ap-south-1",
+                "hours": 1,
+            },
+        )
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert body["cloud_provider"] == "AWS"
+    assert body["service"] == "EC2"
+    assert body["instance_id"] == "i-12345678"
+    assert body["region"] == "ap-south-1"
+
+    assert body["monitoring"]["state"] == "disabled"
+    assert body["monitoring"]["detailed_monitoring"] is False
+    assert body["monitoring"]["metric_period_seconds"] == 300
+
+    assert body["metrics"]["cpu_utilization"][0]["value"] == 25.5
+    assert body["total_datapoints"]["cpu_utilization"] == 1
+
+    mocked_metrics.assert_called_once_with(
+        instance_id="i-12345678",
+        region="ap-south-1",
+        hours=1,
+        period=300,
+    )
+
+
+def test_ec2_metrics_endpoint_uses_detailed_monitoring_period(client):
+    with patch(
+        "app.api.resources.get_ec2_instance_details",
+        return_value={
+            "instance_id": "i-12345678",
+            "monitoring_state": "enabled",
+        },
+    ), patch(
+        "app.api.resources.get_ec2_cloudwatch_metrics",
+        return_value={"metrics": {}},
+    ) as mocked_metrics:
+
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/metrics",
+            params={"region": "ap-south-1"},
+        )
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert body["monitoring"]["state"] == "enabled"
+    assert body["monitoring"]["detailed_monitoring"] is True
+    assert body["monitoring"]["metric_period_seconds"] == 60
+
+    mocked_metrics.assert_called_once_with(
+        instance_id="i-12345678",
+        region="ap-south-1",
+        hours=1,
+        period=60,
+    )
+
+
+def test_ec2_metrics_endpoint_returns_404_when_instance_missing(client):
+    with patch(
+        "app.api.resources.get_ec2_instance_details",
+        return_value=None,
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/metrics"
+        )
+
+    assert response.status_code == 404
+
+
+def test_ec2_metrics_endpoint_rejects_invalid_instance_id(client):
+    response = client.get(
+        "/api/v1/resources/aws/ec2/not-an-instance/metrics"
+    )
+
+    assert response.status_code == 422
+
+
+def test_ec2_metrics_endpoint_maps_access_denied(client):
+    error = ClientError(
+        {
+            "Error": {
+                "Code": "UnauthorizedOperation",
+                "Message": "Not authorized",
+            }
+        },
+        "DescribeInstances",
+    )
+
+    with patch(
+        "app.api.resources.get_ec2_instance_details",
+        side_effect=error,
+    ):
+        response = client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/metrics"
+        )
+
+    assert response.status_code == 403
+
+
+def test_ec2_metrics_endpoint_rejects_invalid_hours(client):
+    response = client.get(
+        "/api/v1/resources/aws/ec2/i-12345678/metrics",
+        params={"hours": 25},
+    )
+
+    assert response.status_code == 422
+
+
+def test_ec2_metrics_endpoint_requires_authentication():
+    test_app = create_app(initialize_database=False)
+
+    with TestClient(test_app) as unauthenticated_client:
+        response = unauthenticated_client.get(
+            "/api/v1/resources/aws/ec2/i-12345678/metrics"
         )
 
     assert response.status_code == 401

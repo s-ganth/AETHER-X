@@ -15,6 +15,7 @@ from app.services.aws_service import (
     get_ec2_instance_details,
     get_ec2_instance_status,
     get_ec2_cpu_utilization,
+    get_ec2_cloudwatch_metrics,
 )
 
 
@@ -46,6 +47,7 @@ def _raise_aws_http_error(
     """Translate AWS SDK failures into safe HTTP responses."""
     if isinstance(exc, ClientError):
         error_code = exc.response.get("Error", {}).get("Code", "Unknown")
+
         logger.warning(
             "AWS %s failed with error code %s",
             operation,
@@ -73,6 +75,7 @@ def _raise_aws_http_error(
             ) from exc
 
     logger.exception("AWS %s failed", operation)
+
     raise HTTPException(
         status_code=502,
         detail=(
@@ -113,11 +116,13 @@ def get_resources(
 def get_aws_regions():
     try:
         regions = list_available_regions()
+
         return {
             "cloud_provider": "AWS",
             "total": len(regions),
             "regions": regions,
         }
+
     except (ClientError, BotoCoreError) as exc:
         _raise_aws_http_error(exc, "retrieve available AWS regions")
     except Exception as exc:
@@ -139,10 +144,99 @@ def get_aws_ec2_instances(
             "total": len(instances),
             "instances": instances,
         }
+
     except (ClientError, BotoCoreError) as exc:
         _raise_aws_http_error(exc, "retrieve AWS EC2 instances")
     except Exception as exc:
         _raise_aws_http_error(exc, "retrieve AWS EC2 instances")
+
+
+# AWS: Get multiple EC2 CloudWatch metrics
+@router.get("/aws/ec2/{instance_id}/metrics")
+def get_aws_ec2_cloudwatch_metrics(
+    instance_id: str,
+    region: str = Query(default="us-east-1", min_length=3, max_length=32),
+    hours: int = Query(default=1, ge=1, le=24),
+):
+    if not _is_valid_instance_id(instance_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid EC2 instance ID.",
+        )
+
+    try:
+        # Retrieve instance configuration to identify monitoring mode.
+        instance = get_ec2_instance_details(
+            instance_id=instance_id,
+            region=region,
+        )
+
+        if instance is None:
+            raise HTTPException(
+                status_code=404,
+                detail="EC2 instance not found in the requested region.",
+            )
+
+        monitoring_state = instance.get("monitoring_state")
+
+        # Use a conservative fallback when monitoring configuration
+        # cannot be determined.
+        detailed_monitoring = monitoring_state == "enabled"
+        metric_period = 60 if detailed_monitoring else 300
+
+        metrics = get_ec2_cloudwatch_metrics(
+            instance_id=instance_id,
+            region=region,
+            hours=hours,
+            period=metric_period,
+        )
+
+        return {
+            "cloud_provider": "AWS",
+            "service": "EC2",
+            "instance_id": instance_id,
+            "region": region,
+            "monitoring": {
+                "state": monitoring_state or "unknown",
+                "detailed_monitoring": detailed_monitoring,
+                "metric_period_seconds": metric_period,
+            },
+            "hours": hours,
+            "metrics": metrics["metrics"],
+            "total_datapoints": {
+                metric_name: len(datapoints)
+                for metric_name, datapoints in metrics["metrics"].items()
+            },
+        }
+
+    except HTTPException:
+        raise
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code", "Unknown")
+
+        if error_code == "InvalidInstanceID.NotFound":
+            raise HTTPException(
+                status_code=404,
+                detail="EC2 instance not found in the requested region.",
+            ) from exc
+
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 CloudWatch metrics",
+            fallback_detail="Unable to retrieve EC2 CloudWatch metrics.",
+        )
+    except BotoCoreError as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 CloudWatch metrics",
+            fallback_detail="Unable to retrieve EC2 CloudWatch metrics.",
+        )
+    except Exception as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 CloudWatch metrics",
+            fallback_detail="Unable to retrieve EC2 CloudWatch metrics.",
+        )
 
 
 # AWS: Get EC2 status checks
@@ -282,6 +376,7 @@ def get_aws_ec2_cpu_metrics(
             "total_datapoints": len(datapoints),
             "datapoints": datapoints,
         }
+
     except (ClientError, BotoCoreError) as exc:
         _raise_aws_http_error(
             exc,
@@ -372,7 +467,7 @@ def update_resource(
     }
 
 
-# DELETE: Remove registered resource
+# DELETE: Remove a registered resource
 @router.delete("/{resource_id}")
 def delete_resource(
     resource_id: str,

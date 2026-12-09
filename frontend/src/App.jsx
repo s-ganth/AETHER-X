@@ -11,6 +11,39 @@ import './App.css'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
+const METRIC_INFO = {
+  cpu_utilization: {
+    label: 'CPU Utilization',
+    description: 'Processor utilization',
+    color: '#38bdf8',
+  },
+  network_in: {
+    label: 'Network In',
+    description: 'Incoming network traffic',
+    color: '#22c55e',
+  },
+  network_out: {
+    label: 'Network Out',
+    description: 'Outgoing network traffic',
+    color: '#a78bfa',
+  },
+  status_check_failed: {
+    label: 'Status Check Failed',
+    description: 'Combined EC2 status check failures',
+    color: '#f97316',
+  },
+  status_check_failed_instance: {
+    label: 'Instance Check Failed',
+    description: 'Instance reachability failures',
+    color: '#eab308',
+  },
+  status_check_failed_system: {
+    label: 'System Check Failed',
+    description: 'AWS system reachability failures',
+    color: '#ef4444',
+  },
+}
+
 function getResourceStatus(resource) {
   return String(resource.status || 'Unknown').toLowerCase()
 }
@@ -20,13 +53,16 @@ function getHealthClass(status) {
 
   if (value === 'ok' || value === 'passed') return 'running'
   if (value === 'impaired' || value === 'failed') return 'critical'
-  if (value === 'initializing' || value === 'insufficient-data') return 'pending'
+  if (value === 'initializing' || value === 'insufficient-data') {
+    return 'pending'
+  }
 
   return 'unknown'
 }
 
 function formatDate(value) {
   if (!value) return '—'
+
   const date = new Date(value)
 
   return Number.isNaN(date.getTime())
@@ -34,24 +70,53 @@ function formatDate(value) {
     : date.toLocaleString()
 }
 
-function CpuChart({ datapoints }) {
+function formatMetricValue(value, unit) {
+  const number = Number(value)
+
+  if (!Number.isFinite(number)) return '—'
+
+  if (unit === 'Percent') return `${number.toFixed(1)}%`
+  if (unit === 'Bytes') {
+    if (number >= 1024 ** 3) {
+      return `${(number / 1024 ** 3).toFixed(2)} GB`
+    }
+
+    if (number >= 1024 ** 2) {
+      return `${(number / 1024 ** 2).toFixed(2)} MB`
+    }
+
+    if (number >= 1024) {
+      return `${(number / 1024).toFixed(2)} KB`
+    }
+
+    return `${number.toFixed(0)} Bytes`
+  }
+
+  return `${number.toFixed(0)}`
+}
+
+function MetricChart({ datapoints, unit, color, label }) {
   const width = 720
-  const height = 250
+  const height = 230
   const padding = 42
   const chartWidth = width - padding * 2
   const chartHeight = height - padding * 2
 
+  const values = datapoints.map((point) => Number(point.value) || 0)
+  const maximum = Math.max(...values, 1)
+  const minimum = Math.min(0, ...values)
+  const range = maximum - minimum || 1
+
   const coordinates = datapoints.map((point, index) => {
-    const value = Math.min(
-      100,
-      Math.max(0, Number(point.cpu_utilization) || 0),
-    )
+    const value = Number(point.value) || 0
     const x = padding + (
       datapoints.length === 1
         ? chartWidth / 2
         : (index / (datapoints.length - 1)) * chartWidth
     )
-    const y = padding + chartHeight - (value / 100) * chartHeight
+    const y = padding + chartHeight - (
+      ((value - minimum) / range) * chartHeight
+    )
 
     return { x, y, value, timestamp: point.timestamp }
   })
@@ -62,10 +127,15 @@ function CpuChart({ datapoints }) {
 
   const formatTime = (timestamp) => {
     if (!timestamp) return '—'
+
     const date = new Date(timestamp)
+
     return Number.isNaN(date.getTime())
       ? '—'
-      : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : date.toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
   }
 
   return (
@@ -73,13 +143,15 @@ function CpuChart({ datapoints }) {
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label="EC2 CPU utilization over time"
+        aria-label={`${label} over time`}
         style={{ width: '100%', height: 'auto', display: 'block' }}
       >
-        {[0, 25, 50, 75, 100].map((value) => {
-          const y = padding + chartHeight - (value / 100) * chartHeight
+        {[0, 1, 2, 3, 4].map((step) => {
+          const y = padding + (step / 4) * chartHeight
+          const value = maximum - (step / 4) * range
+
           return (
-            <g key={value}>
+            <g key={step}>
               <line
                 x1={padding}
                 y1={y}
@@ -90,42 +162,48 @@ function CpuChart({ datapoints }) {
                 strokeDasharray="4 5"
               />
               <text
-                x={padding - 10}
+                x={padding - 9}
                 y={y + 4}
                 textAnchor="end"
-                fontSize="11"
+                fontSize="10"
                 fill="currentColor"
                 opacity="0.7"
               >
-                {value}%
+                {unit === 'Percent'
+                  ? `${value.toFixed(0)}%`
+                  : formatMetricValue(value, unit)}
               </text>
             </g>
           )
         })}
+
         {coordinates.length > 1 && (
           <polyline
             points={linePoints}
             fill="none"
-            stroke="#38bdf8"
+            stroke={color}
             strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
         )}
+
         {coordinates.map((point, index) => (
           <circle
             key={`${point.timestamp || 'point'}-${index}`}
             cx={point.x}
             cy={point.y}
             r="4"
-            fill="#38bdf8"
+            fill={color}
           >
-            <title>{`${point.value.toFixed(1)}% at ${formatTime(point.timestamp)}`}</title>
+            <title>
+              {`${formatMetricValue(point.value, unit)} at ${formatTime(point.timestamp)}`}
+            </title>
           </circle>
         ))}
       </svg>
+
       <div
-        className="cpu-chart-time-labels"
         style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -152,6 +230,7 @@ function App() {
   const [awsInstances, setAwsInstances] = useState([])
   const [awsLoading, setAwsLoading] = useState(false)
   const [awsError, setAwsError] = useState('')
+
   const [availableRegions, setAvailableRegions] = useState([])
   const [selectedRegion, setSelectedRegion] = useState('us-east-1')
   const [regionLoading, setRegionLoading] = useState(false)
@@ -167,11 +246,13 @@ function App() {
   const [statusError, setStatusError] = useState('')
   const [statusRefreshKey, setStatusRefreshKey] = useState(0)
 
+  // Day 21: Multi-metric CloudWatch monitoring
   const [selectedHours, setSelectedHours] = useState(1)
-  const [cpuDatapoints, setCpuDatapoints] = useState([])
-  const [cpuLoading, setCpuLoading] = useState(false)
-  const [cpuError, setCpuError] = useState('')
-  const [cpuRefreshKey, setCpuRefreshKey] = useState(0)
+  const [cloudwatchMetrics, setCloudwatchMetrics] = useState({})
+  const [monitoringInfo, setMonitoringInfo] = useState(null)
+  const [metricsLoading, setMetricsLoading] = useState(false)
+  const [metricsError, setMetricsError] = useState('')
+  const [metricsRefreshKey, setMetricsRefreshKey] = useState(0)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -229,6 +310,7 @@ function App() {
 
       const data = await response.json()
       const regions = Array.isArray(data.regions) ? data.regions : []
+
       setAvailableRegions(regions)
 
       const nextRegion = regions.includes(preferredRegion)
@@ -273,6 +355,7 @@ function App() {
       const instances = Array.isArray(data.instances) ? data.instances : []
 
       setAwsInstances(instances)
+
       setSelectedInstanceId((currentInstanceId) => {
         const currentStillExists = instances.some(
           (instance) => instance.instance_id === currentInstanceId,
@@ -285,6 +368,8 @@ function App() {
     } catch (err) {
       console.error('AWS EC2 loading:', err)
       setAwsError(err.message)
+      setAwsInstances([])
+      setSelectedInstanceId('')
     } finally {
       setAwsLoading(false)
     }
@@ -364,20 +449,23 @@ function App() {
     checkAuthentication()
   }, [loadResources, loadAwsRegions, loadAwsInstances])
 
-  // CPU metrics
+  // Day 21: Load all six CloudWatch metrics from the multi-metric API.
   useEffect(() => {
     let cancelled = false
 
-    async function loadCpuMetrics() {
+    async function loadCloudwatchMetrics() {
       if (!selectedInstanceId) {
-        setCpuDatapoints([])
-        setCpuError('')
-        setCpuLoading(false)
+        setCloudwatchMetrics({})
+        setMonitoringInfo(null)
+        setMetricsError('')
+        setMetricsLoading(false)
         return
       }
 
-      setCpuLoading(true)
-      setCpuError('')
+      setMetricsLoading(true)
+      setMetricsError('')
+      setCloudwatchMetrics({})
+      setMonitoringInfo(null)
 
       try {
         const session = await fetchAuthSession()
@@ -393,7 +481,7 @@ function App() {
         })
 
         const response = await fetch(
-          `${API_BASE_URL}/api/v1/resources/aws/ec2/${encodeURIComponent(selectedInstanceId)}/cpu?${query}`,
+          `${API_BASE_URL}/api/v1/resources/aws/ec2/${encodeURIComponent(selectedInstanceId)}/metrics?${query}`,
           {
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -403,31 +491,35 @@ function App() {
         )
 
         if (!response.ok) {
-          throw new Error(`CloudWatch CPU API failed (${response.status}).`)
+          throw new Error(
+            `CloudWatch metrics API failed (${response.status}).`,
+          )
         }
 
         const data = await response.json()
 
         if (!cancelled) {
-          setCpuDatapoints(
-            Array.isArray(data.datapoints) ? data.datapoints : [],
-          )
+          setCloudwatchMetrics(data.metrics || {})
+          setMonitoringInfo(data.monitoring || null)
         }
       } catch (err) {
-        console.error('CloudWatch CPU metrics:', err)
+        console.error('CloudWatch multi-metric loading:', err)
 
         if (!cancelled) {
-          setCpuDatapoints([])
-          setCpuError(err.message || 'Unable to load CPU metrics.')
+          setCloudwatchMetrics({})
+          setMonitoringInfo(null)
+          setMetricsError(
+            err.message || 'Unable to load CloudWatch metrics.',
+          )
         }
       } finally {
         if (!cancelled) {
-          setCpuLoading(false)
+          setMetricsLoading(false)
         }
       }
     }
 
-    loadCpuMetrics()
+    loadCloudwatchMetrics()
 
     return () => {
       cancelled = true
@@ -436,7 +528,7 @@ function App() {
     selectedInstanceId,
     selectedRegion,
     selectedHours,
-    cpuRefreshKey,
+    metricsRefreshKey,
   ])
 
   // EC2 instance details
@@ -589,8 +681,9 @@ function App() {
     setDetailsError('')
     setInstanceStatus(null)
     setStatusError('')
-    setCpuDatapoints([])
-    setCpuError('')
+    setCloudwatchMetrics({})
+    setMonitoringInfo(null)
+    setMetricsError('')
 
     try {
       const session = await fetchAuthSession()
@@ -631,8 +724,9 @@ function App() {
       setInstanceStatus(null)
       setStatusError('')
       setSelectedInstanceId('')
-      setCpuDatapoints([])
-      setCpuError('')
+      setCloudwatchMetrics({})
+      setMonitoringInfo(null)
+      setMetricsError('')
       setBackendStatus('Disconnected')
       setError('')
       setResourceError('')
@@ -651,7 +745,7 @@ function App() {
         throw new Error('Access token is missing.')
       }
 
-      setCpuRefreshKey((current) => current + 1)
+      setMetricsRefreshKey((current) => current + 1)
       setStatusRefreshKey((current) => current + 1)
 
       const [, region] = await Promise.all([
@@ -680,6 +774,13 @@ function App() {
   ).length
 
   const displayName = user?.displayName || 'Account'
+
+  const metricKeys = Object.keys(METRIC_INFO)
+
+  const hasMetricDatapoints = metricKeys.some(
+    (key) => Array.isArray(cloudwatchMetrics[key]) &&
+      cloudwatchMetrics[key].length > 0,
+  )
 
   if (loading) {
     return (
@@ -789,11 +890,11 @@ function App() {
             disabled={
               resourceLoading ||
               awsLoading ||
-              cpuLoading ||
+              metricsLoading ||
               statusLoading
             }
           >
-            {resourceLoading || awsLoading || cpuLoading || statusLoading
+            {resourceLoading || awsLoading || metricsLoading || statusLoading
               ? 'Refreshing...'
               : '↻ Refresh data'}
           </button>
@@ -828,6 +929,7 @@ function App() {
           </article>
         </section>
 
+        {/* Registered resources */}
         <section className="content-card" id="resources">
           <div className="section-heading">
             <div>
@@ -899,6 +1001,7 @@ function App() {
           )}
         </section>
 
+        {/* AWS EC2 discovery */}
         <section className="content-card" id="aws-ec2">
           <div className="section-heading">
             <div>
@@ -1018,6 +1121,7 @@ function App() {
           )}
         </section>
 
+        {/* EC2 instance details */}
         <section className="content-card" id="ec2-instance-details">
           <div className="section-heading">
             <div>
@@ -1150,7 +1254,7 @@ function App() {
           )}
         </section>
 
-        {/* DAY 20: EC2 HEALTH STATUS CHECKS */}
+        {/* Day 20: EC2 health status checks */}
         <section className="content-card" id="ec2-health">
           <div className="section-heading">
             <div>
@@ -1341,22 +1445,26 @@ function App() {
           )}
         </section>
 
+        {/* Day 21: Multi-metric CloudWatch monitoring */}
         <section className="content-card" id="monitoring">
           <div className="section-heading">
             <div>
               <p className="eyebrow">OBSERVABILITY · AMAZON CLOUDWATCH</p>
-              <h2>EC2 CPU monitoring</h2>
+              <h2>EC2 Detailed Monitoring</h2>
               <p className="placeholder-text">
-                CPU utilization for the selected EC2 instance · {selectedRegion}
+                CPU, network and infrastructure health metrics · {selectedRegion}
               </p>
             </div>
+
             <span className="resource-count">
-              {cpuDatapoints.length} data points
+              {metricKeys.reduce(
+                (total, key) => total + (cloudwatchMetrics[key]?.length || 0),
+                0,
+              )} data points
             </span>
           </div>
 
           <div
-            className="cpu-monitoring-controls"
             style={{
               display: 'flex',
               flexWrap: 'wrap',
@@ -1408,92 +1516,193 @@ function App() {
             </label>
           </div>
 
-          {cpuError && (
-            <div className="notice error-message" role="alert">
-              {cpuError}
+          {monitoringInfo && (
+            <div
+              className="notice"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '12px',
+                alignItems: 'center',
+              }}
+            >
+              <strong>Monitoring configuration:</strong>
+              <span>
+                {monitoringInfo.detailed_monitoring
+                  ? 'Detailed monitoring enabled'
+                  : monitoringInfo.state === 'disabled'
+                    ? 'Basic monitoring'
+                    : `Monitoring state: ${monitoringInfo.state}`}
+              </span>
+              <span>
+                Metric period: {monitoringInfo.metric_period_seconds} seconds
+              </span>
             </div>
           )}
 
-          {awsLoading || cpuLoading ? (
+          {metricsError && (
+            <div className="notice error-message" role="alert">
+              {metricsError}
+            </div>
+          )}
+
+          {metricsLoading || awsLoading ? (
             <div className="empty-state">
               <p>
                 {awsLoading
                   ? 'Loading EC2 instances...'
-                  : 'Loading CloudWatch CPU metrics...'}
+                  : 'Loading CloudWatch metrics...'}
               </p>
             </div>
           ) : awsError ? (
             <div className="empty-state">
               <h3>EC2 discovery unavailable</h3>
               <p>
-                Resolve the AWS EC2 discovery error before loading CPU metrics.
+                Resolve the AWS EC2 discovery error before loading CloudWatch
+                metrics.
               </p>
             </div>
-          ) : awsInstances.length === 0 ? (
+          ) : !selectedInstanceId ? (
+            <div className="empty-state">
+              <h3>No EC2 instance selected</h3>
+              <p>
+                Select an EC2 instance to retrieve its CloudWatch metrics.
+              </p>
+            </div>
+          ) : metricsError ? (
+            <div className="empty-state">
+              <h3>CloudWatch metrics unavailable</h3>
+              <p>
+                The metrics request failed. Review the error above and retry
+                after resolving the issue.
+              </p>
+              <button
+                className="refresh-button"
+                onClick={() => setMetricsRefreshKey((current) => current + 1)}
+              >
+                Retry metrics
+              </button>
+            </div>
+          ) : !hasMetricDatapoints ? (
             <div className="empty-state">
               <div className="empty-icon">◉</div>
-              <h3>No EC2 instance available for monitoring</h3>
-              <p>
-                AWS discovery returned zero instances in {selectedRegion}.
-                CPU metrics will appear here when an EC2 instance is
-                available. No sample values are being presented as live
-                AWS data.
-              </p>
-            </div>
-          ) : cpuDatapoints.length === 0 ? (
-            <div className="empty-state">
               <h3>No CloudWatch datapoints returned</h3>
               <p>
-                The instance was found, but CloudWatch returned no CPU data
-                for this time range. Try a longer range or check whether the
-                instance has published monitoring metrics.
+                No datapoints were returned for this instance in the selected
+                time range. This is not the same as a zero metric value.
+                Check instance activity, monitoring configuration and
+                CloudWatch metric availability.
               </p>
             </div>
           ) : (
             <>
               <div className="metrics-grid">
-                <article className="metric-card">
-                  <span className="metric-label">Latest CPU</span>
-                  <strong>
-                    {Number(
-                      cpuDatapoints[cpuDatapoints.length - 1].cpu_utilization,
-                    ).toFixed(1)}%
-                  </strong>
-                  <small>Most recent datapoint</small>
-                </article>
+                {metricKeys.map((key) => {
+                  const points = cloudwatchMetrics[key] || []
+                  const info = METRIC_INFO[key]
+                  const latestPoint = points[points.length - 1]
 
-                <article className="metric-card">
-                  <span className="metric-label">Average CPU</span>
-                  <strong>
-                    {(
-                      cpuDatapoints.reduce(
-                        (total, point) =>
-                          total + Number(point.cpu_utilization || 0),
-                        0,
-                      ) / cpuDatapoints.length
-                    ).toFixed(1)}%
-                  </strong>
-                  <small>Selected time range</small>
-                </article>
-
-                <article className="metric-card">
-                  <span className="metric-label">Peak CPU</span>
-                  <strong>
-                    {Math.max(
-                      ...cpuDatapoints.map((point) =>
-                        Number(point.cpu_utilization || 0),
-                      ),
-                    ).toFixed(1)}%
-                  </strong>
-                  <small>Selected time range</small>
-                </article>
+                  return (
+                    <article className="metric-card" key={key}>
+                      <span className="metric-label">{info.label}</span>
+                      <strong>
+                        {latestPoint
+                          ? formatMetricValue(
+                            latestPoint.value,
+                            latestPoint.unit,
+                          )
+                          : '—'}
+                      </strong>
+                      <small>{info.description}</small>
+                      <small>
+                        {points.length} datapoints
+                      </small>
+                    </article>
+                  )
+                })}
               </div>
 
-              <CpuChart datapoints={cpuDatapoints} />
+              {metricKeys.map((key) => {
+                const points = cloudwatchMetrics[key] || []
+                const info = METRIC_INFO[key]
 
-              <p className="placeholder-text">
-                Source: AWS CloudWatch · Metric: CPUUtilization · Unit: Percent
-              </p>
+                if (points.length === 0) {
+                  return (
+                    <div key={key} style={{ marginTop: '24px' }}>
+                      <h3>{info.label}</h3>
+                      <p className="placeholder-text">
+                        No datapoints returned for this metric.
+                      </p>
+                    </div>
+                  )
+                }
+
+                const latestPoint = points[points.length - 1]
+                const numericValues = points
+                  .map((point) => Number(point.value))
+                  .filter(Number.isFinite)
+
+                const average = numericValues.reduce(
+                  (total, value) => total + value,
+                  0,
+                ) / numericValues.length
+
+                const peak = Math.max(...numericValues)
+                const unit = latestPoint.unit
+
+                return (
+                  <div key={key} style={{ marginTop: '30px' }}>
+                    <div className="section-heading">
+                      <div>
+                        <h3>{info.label}</h3>
+                        <p className="placeholder-text">
+                          {info.description} · {unit}
+                        </p>
+                      </div>
+                      <span className="resource-count">
+                        {points.length} points
+                      </span>
+                    </div>
+
+                    <div className="metrics-grid">
+                      <article className="metric-card">
+                        <span className="metric-label">Latest</span>
+                        <strong>
+                          {formatMetricValue(latestPoint.value, unit)}
+                        </strong>
+                        <small>Most recent datapoint</small>
+                      </article>
+
+                      <article className="metric-card">
+                        <span className="metric-label">Average</span>
+                        <strong>
+                          {formatMetricValue(average, unit)}
+                        </strong>
+                        <small>Selected time range</small>
+                      </article>
+
+                      <article className="metric-card">
+                        <span className="metric-label">Peak</span>
+                        <strong>
+                          {formatMetricValue(peak, unit)}
+                        </strong>
+                        <small>Selected time range</small>
+                      </article>
+                    </div>
+
+                    <MetricChart
+                      datapoints={points}
+                      unit={unit}
+                      color={info.color}
+                      label={info.label}
+                    />
+
+                    <p className="placeholder-text">
+                      Source: AWS CloudWatch · {info.label} · {unit}
+                    </p>
+                  </div>
+                )
+              })}
             </>
           )}
         </section>

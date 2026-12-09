@@ -78,7 +78,6 @@ def get_ec2_instance_details(
             placement = instance.get("Placement", {})
             state = instance.get("State", {})
             monitoring = instance.get("Monitoring", {})
-
             launch_time = instance.get("LaunchTime")
 
             return {
@@ -142,6 +141,7 @@ def get_ec2_instance_status(
         }
 
     instance_state = item.get("InstanceState", {})
+
     events = [
         {
             "code": event.get("Code"),
@@ -174,6 +174,141 @@ def get_ec2_instance_status(
             item.get("InstanceStatus", {})
         ),
         "events": events,
+    }
+
+
+def get_ec2_cloudwatch_metrics(
+    instance_id: str,
+    region: str = "us-east-1",
+    hours: int = 1,
+    period: int = 300,
+) -> dict:
+    """
+    Retrieve multiple EC2 CloudWatch metrics.
+
+    Basic monitoring generally provides five-minute metrics.
+    Detailed monitoring can provide one-minute metrics.
+
+    The caller should pass period=60 when detailed monitoring
+    is enabled, otherwise period=300.
+    """
+    if hours < 1 or hours > 24:
+        raise ValueError("hours must be between 1 and 24")
+
+    if period not in (60, 300):
+        raise ValueError("period must be either 60 or 300 seconds")
+
+    cloudwatch = boto3.client("cloudwatch", region_name=region)
+
+    end_time = datetime.now(timezone.utc)
+    start_time = end_time - timedelta(hours=hours)
+
+    metric_definitions = {
+        "cpu_utilization": {
+            "metric_name": "CPUUtilization",
+            "statistic": "Average",
+            "unit": "Percent",
+        },
+        "network_in": {
+            "metric_name": "NetworkIn",
+            "statistic": "Sum",
+            "unit": "Bytes",
+        },
+        "network_out": {
+            "metric_name": "NetworkOut",
+            "statistic": "Sum",
+            "unit": "Bytes",
+        },
+        "status_check_failed": {
+            "metric_name": "StatusCheckFailed",
+            "statistic": "Maximum",
+            "unit": "Count",
+        },
+        "status_check_failed_instance": {
+            "metric_name": "StatusCheckFailed_Instance",
+            "statistic": "Maximum",
+            "unit": "Count",
+        },
+        "status_check_failed_system": {
+            "metric_name": "StatusCheckFailed_System",
+            "statistic": "Maximum",
+            "unit": "Count",
+        },
+    }
+
+    queries = [
+        {
+            "Id": metric_id,
+            "MetricStat": {
+                "Metric": {
+                    "Namespace": "AWS/EC2",
+                    "MetricName": definition["metric_name"],
+                    "Dimensions": [
+                        {
+                            "Name": "InstanceId",
+                            "Value": instance_id,
+                        }
+                    ],
+                },
+                "Period": period,
+                "Stat": definition["statistic"],
+            },
+            "ReturnData": True,
+        }
+        for metric_id, definition in metric_definitions.items()
+    ]
+
+    results = {
+        metric_id: []
+        for metric_id in metric_definitions
+    }
+
+    request = {
+        "MetricDataQueries": queries,
+        "StartTime": start_time,
+        "EndTime": end_time,
+        "ScanBy": "TimestampAscending",
+    }
+
+    while True:
+        response = cloudwatch.get_metric_data(**request)
+
+        for result in response.get("MetricDataResults", []):
+            metric_id = result.get("Id")
+
+            if metric_id not in metric_definitions:
+                continue
+
+            definition = metric_definitions[metric_id]
+
+            for timestamp, value in zip(
+                result.get("Timestamps", []),
+                result.get("Values", []),
+            ):
+                results[metric_id].append({
+                    "timestamp": timestamp.isoformat(),
+                    "value": value,
+                    "unit": definition["unit"],
+                })
+
+        next_token = response.get("NextToken")
+
+        if not next_token:
+            break
+
+        request["NextToken"] = next_token
+
+    for metric_id in results:
+        results[metric_id].sort(
+            key=lambda point: point["timestamp"]
+        )
+
+    return {
+        "instance_id": instance_id,
+        "region": region,
+        "period_seconds": period,
+        "time_range_hours": hours,
+        "metrics": results,
     }
 
 
