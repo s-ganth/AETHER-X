@@ -2,6 +2,18 @@ import boto3
 from datetime import datetime, timedelta, timezone
 
 
+def list_available_regions(region: str = "us-east-1") -> list[str]:
+    """Return AWS regions enabled for the account."""
+    ec2 = boto3.client("ec2", region_name=region)
+    response = ec2.describe_regions(AllRegions=False)
+
+    return sorted(
+        item["RegionName"]
+        for item in response.get("Regions", [])
+        if item.get("RegionName")
+    )
+
+
 def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
     """Return EC2 instance details using the configured AWS credentials."""
     ec2 = boto3.client("ec2", region_name=region)
@@ -35,6 +47,7 @@ def list_ec2_instances(region: str = "us-east-1") -> list[dict]:
                 })
 
     return instances
+
 
 def get_ec2_cpu_utilization(
     instance_id: str,
@@ -79,4 +92,3 @@ def get_ec2_cpu_utilization(
         }
         for point in datapoints
     ]
-

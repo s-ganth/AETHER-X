@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useState } from 'react'
 import {
   getCurrentUser,
@@ -134,6 +133,11 @@ function App() {
   const [awsLoading, setAwsLoading] = useState(false)
   const [awsError, setAwsError] = useState('')
 
+  const [availableRegions, setAvailableRegions] = useState([])
+  const [selectedRegion, setSelectedRegion] = useState('us-east-1')
+  const [regionLoading, setRegionLoading] = useState(false)
+  const [regionError, setRegionError] = useState('')
+
   const [selectedInstanceId, setSelectedInstanceId] = useState('')
   const [selectedHours, setSelectedHours] = useState(1)
   const [cpuDatapoints, setCpuDatapoints] = useState([])
@@ -173,13 +177,49 @@ function App() {
     }
   }, [])
 
-  const loadAwsInstances = useCallback(async (accessToken) => {
+  const loadAvailableRegions = useCallback(async (accessToken) => {
+    setRegionLoading(true)
+    setRegionError('')
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/resources/aws/regions`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      if (!response.ok) {
+        throw new Error(`AWS regions API failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+      const regions = Array.isArray(data.regions) ? data.regions : []
+
+      setAvailableRegions(regions)
+      return regions
+    } catch (err) {
+      console.error('AWS region loading:', err)
+      setRegionError(err.message || 'Unable to load AWS regions.')
+      setAvailableRegions([])
+      return []
+    } finally {
+      setRegionLoading(false)
+    }
+  }, [])
+
+  const loadAwsInstances = useCallback(async (accessToken, region) => {
     setAwsLoading(true)
     setAwsError('')
 
     try {
+      const query = new URLSearchParams({ region })
+
       const response = await fetch(
-        `${API_BASE_URL}/api/v1/resources/aws/ec2?region=us-east-1`,
+        `${API_BASE_URL}/api/v1/resources/aws/ec2?${query}`,
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -196,10 +236,12 @@ function App() {
       const instances = Array.isArray(data.instances) ? data.instances : []
 
       setAwsInstances(instances)
+
       setSelectedInstanceId((currentInstanceId) => {
         const currentStillExists = instances.some(
           (instance) => instance.instance_id === currentInstanceId,
         )
+
         return currentStillExists
           ? currentInstanceId
           : instances[0]?.instance_id || ''
@@ -207,6 +249,8 @@ function App() {
     } catch (err) {
       console.error('AWS EC2 loading:', err)
       setAwsError(err.message)
+      setAwsInstances([])
+      setSelectedInstanceId('')
     } finally {
       setAwsLoading(false)
     }
@@ -263,9 +307,17 @@ function App() {
 
         setBackendStatus('Connected')
 
+        const regions = await loadAvailableRegions(accessToken)
+
+        const initialRegion = regions.includes('us-east-1')
+          ? 'us-east-1'
+          : regions[0] || 'us-east-1'
+
+        setSelectedRegion(initialRegion)
+
         await Promise.all([
           loadResources(accessToken),
-          loadAwsInstances(accessToken),
+          loadAwsInstances(accessToken, initialRegion),
         ])
       } catch (err) {
         console.error('Authentication check:', err)
@@ -282,7 +334,7 @@ function App() {
     }
 
     checkAuthentication()
-  }, [loadResources, loadAwsInstances])
+  }, [loadResources, loadAwsInstances, loadAvailableRegions])
 
   useEffect(() => {
     let cancelled = false
@@ -307,9 +359,10 @@ function App() {
         }
 
         const query = new URLSearchParams({
-          region: 'us-east-1',
+          region: selectedRegion,
           hours: String(selectedHours),
         })
+
         const response = await fetch(
           `${API_BASE_URL}/api/v1/resources/aws/ec2/${encodeURIComponent(selectedInstanceId)}/cpu?${query}`,
           {
@@ -325,6 +378,7 @@ function App() {
         }
 
         const data = await response.json()
+
         if (!cancelled) {
           setCpuDatapoints(
             Array.isArray(data.datapoints) ? data.datapoints : [],
@@ -332,6 +386,7 @@ function App() {
         }
       } catch (err) {
         console.error('CloudWatch CPU metrics:', err)
+
         if (!cancelled) {
           setCpuDatapoints([])
           setCpuError(err.message || 'Unable to load CPU metrics.')
@@ -348,7 +403,12 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedInstanceId, selectedHours, cpuRefreshKey])
+  }, [
+    selectedInstanceId,
+    selectedHours,
+    selectedRegion,
+    cpuRefreshKey,
+  ])
 
   async function handleSignIn() {
     try {
@@ -366,6 +426,8 @@ function App() {
       setUser(null)
       setResources([])
       setAwsInstances([])
+      setAvailableRegions([])
+      setSelectedRegion('us-east-1')
       setSelectedInstanceId('')
       setCpuDatapoints([])
       setCpuError('')
@@ -373,6 +435,7 @@ function App() {
       setError('')
       setResourceError('')
       setAwsError('')
+      setRegionError('')
     } catch (err) {
       setError(err.message)
     }
@@ -388,12 +451,45 @@ function App() {
       }
 
       setCpuRefreshKey((current) => current + 1)
+
+      const regions = await loadAvailableRegions(accessToken)
+
+      const region = regions.includes(selectedRegion)
+        ? selectedRegion
+        : regions[0] || selectedRegion
+
+      setSelectedRegion(region)
+
       await Promise.all([
         loadResources(accessToken),
-        loadAwsInstances(accessToken),
+        loadAwsInstances(accessToken, region),
       ])
     } catch (err) {
       setResourceError(err.message)
+    }
+  }
+
+  async function handleRegionChange(event) {
+    const region = event.target.value
+
+    setSelectedRegion(region)
+    setAwsInstances([])
+    setSelectedInstanceId('')
+    setCpuDatapoints([])
+    setCpuError('')
+    setAwsError('')
+
+    try {
+      const session = await fetchAuthSession()
+      const accessToken = session.tokens?.accessToken?.toString()
+
+      if (!accessToken) {
+        throw new Error('Access token is missing.')
+      }
+
+      await loadAwsInstances(accessToken, region)
+    } catch (err) {
+      setAwsError(err.message || 'Unable to load EC2 instances.')
     }
   }
 
@@ -457,6 +553,7 @@ function App() {
         </div>
 
         <p className="nav-label">WORKSPACE</p>
+
         <nav className="navigation">
           <a className="nav-item active" href="#overview">
             <span>◫</span> Overview
@@ -486,6 +583,7 @@ function App() {
               <small>{backendStatus}</small>
             </div>
           </div>
+
           <button className="signout-button" onClick={handleSignOut}>
             Sign out
           </button>
@@ -498,6 +596,7 @@ function App() {
             <p className="eyebrow">CLOUD OPERATIONS</p>
             <h1>Overview</h1>
           </div>
+
           <div className="user-profile">
             <div className="avatar">
               {displayName.charAt(0).toUpperCase()}
@@ -515,12 +614,21 @@ function App() {
             <h2>Cloud intelligence at a glance.</h2>
             <p>Monitor your infrastructure from one workspace.</p>
           </div>
+
           <button
             className="refresh-button"
             onClick={handleRefresh}
-            disabled={resourceLoading || awsLoading || cpuLoading}
+            disabled={
+              resourceLoading ||
+              awsLoading ||
+              cpuLoading ||
+              regionLoading
+            }
           >
-            {resourceLoading || awsLoading || cpuLoading
+            {resourceLoading ||
+            awsLoading ||
+            cpuLoading ||
+            regionLoading
               ? 'Refreshing...'
               : '↻ Refresh data'}
           </button>
@@ -538,16 +646,19 @@ function App() {
             <strong>{resources.length}</strong>
             <small>Registered resources</small>
           </article>
+
           <article className="metric-card">
             <span className="metric-label">Running</span>
             <strong>{runningCount}</strong>
             <small>Active resources</small>
           </article>
+
           <article className="metric-card">
             <span className="metric-label">Stopped</span>
             <strong>{stoppedCount}</strong>
             <small>Inactive resources</small>
           </article>
+
           <article className="metric-card">
             <span className="metric-label">Alerts</span>
             <strong>{alertCount}</strong>
@@ -561,6 +672,7 @@ function App() {
               <p className="eyebrow">APPLICATION DATABASE</p>
               <h2>Registered resources</h2>
             </div>
+
             <span className="resource-count">
               {resources.length} resources
             </span>
@@ -595,23 +707,32 @@ function App() {
                     <th>Status</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {resources.map((resource, index) => {
                     const status = getResourceStatus(resource)
 
                     return (
-                      <tr key={resource.resource_id || resource.id || index}>
+                      <tr
+                        key={
+                          resource.resource_id ||
+                          resource.id ||
+                          index
+                        }
+                      >
                         <td>
                           {resource.name ||
                             resource.resource_name ||
                             resource.id ||
                             `Resource ${index + 1}`}
                         </td>
+
                         <td>
                           {resource.type ||
                             resource.resource_type ||
                             'Unknown'}
                         </td>
+
                         <td>
                           <span className={`status-badge ${status}`}>
                             {resource.status || 'Unknown'}
@@ -632,13 +753,58 @@ function App() {
               <p className="eyebrow">AWS CLOUD DISCOVERY</p>
               <h2>EC2 Instances</h2>
               <p className="placeholder-text">
-                AWS region: us-east-1
+                AWS region: {selectedRegion}
               </p>
             </div>
-            <span className="resource-count">
-              {awsInstances.length} instances
-            </span>
+
+            <div
+              style={{
+                display: 'grid',
+                gap: '8px',
+                justifyItems: 'end',
+              }}
+            >
+              <label style={{ display: 'grid', gap: '5px' }}>
+                <span className="metric-label">AWS region</span>
+
+                <select
+                  value={selectedRegion}
+                  onChange={handleRegionChange}
+                  disabled={
+                    regionLoading ||
+                    availableRegions.length === 0
+                  }
+                  style={{
+                    padding: '9px',
+                    borderRadius: '8px',
+                    minWidth: '170px',
+                  }}
+                >
+                  {availableRegions.length === 0 ? (
+                    <option value={selectedRegion}>
+                      {selectedRegion}
+                    </option>
+                  ) : (
+                    availableRegions.map((region) => (
+                      <option key={region} value={region}>
+                        {region}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+
+              <span className="resource-count">
+                {awsInstances.length} instances
+              </span>
+            </div>
           </div>
+
+          {regionError && (
+            <div className="notice error-message" role="alert">
+              AWS region list: {regionError}
+            </div>
+          )}
 
           {awsError && (
             <div className="notice error-message" role="alert">
@@ -650,13 +816,22 @@ function App() {
             <div className="empty-state">
               <p>Discovering AWS EC2 instances...</p>
             </div>
+          ) : awsError ? (
+            <div className="empty-state">
+              <div className="empty-icon">!</div>
+              <h3>EC2 discovery unavailable</h3>
+              <p>
+                Check AWS permissions and the selected region,
+                then refresh.
+              </p>
+            </div>
           ) : awsInstances.length === 0 ? (
             <div className="empty-state">
               <div className="empty-icon">☁</div>
               <h3>No EC2 instances found</h3>
               <p>
                 AWS connection returned successfully, but no EC2
-                instances were found in us-east-1.
+                instances were found in {selectedRegion}.
               </p>
             </div>
           ) : (
@@ -671,12 +846,14 @@ function App() {
                     <th>Availability Zone</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {awsInstances.map((instance) => (
                     <tr key={instance.instance_id}>
                       <td>{instance.name || 'Unnamed'}</td>
                       <td>{instance.instance_id}</td>
                       <td>{instance.instance_type || 'Unknown'}</td>
+
                       <td>
                         <span
                           className={`status-badge ${String(
@@ -686,6 +863,7 @@ function App() {
                           {instance.state || 'Unknown'}
                         </span>
                       </td>
+
                       <td>
                         {instance.availability_zone || 'Unknown'}
                       </td>
@@ -700,12 +878,16 @@ function App() {
         <section className="content-card" id="monitoring">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">OBSERVABILITY · AMAZON CLOUDWATCH</p>
+              <p className="eyebrow">
+                OBSERVABILITY · AMAZON CLOUDWATCH
+              </p>
               <h2>EC2 CPU monitoring</h2>
               <p className="placeholder-text">
-                CPU utilization for the selected EC2 instance · us-east-1
+                CPU utilization for the selected EC2 instance ·{' '}
+                {selectedRegion}
               </p>
             </div>
+
             <span className="resource-count">
               {cpuDatapoints.length} data points
             </span>
@@ -720,32 +902,66 @@ function App() {
               margin: '18px 0',
             }}
           >
-            <label style={{ display: 'grid', gap: '6px', minWidth: '220px' }}>
+            <label
+              style={{
+                display: 'grid',
+                gap: '6px',
+                minWidth: '220px',
+              }}
+            >
               <span className="metric-label">EC2 instance</span>
+
               <select
                 value={selectedInstanceId}
-                onChange={(event) => setSelectedInstanceId(event.target.value)}
-                disabled={awsLoading || awsInstances.length === 0}
-                style={{ padding: '10px', borderRadius: '8px', maxWidth: '100%' }}
+                onChange={(event) =>
+                  setSelectedInstanceId(event.target.value)
+                }
+                disabled={
+                  awsLoading ||
+                  awsInstances.length === 0
+                }
+                style={{
+                  padding: '10px',
+                  borderRadius: '8px',
+                  maxWidth: '100%',
+                }}
               >
                 {awsInstances.length === 0 ? (
-                  <option value="">No EC2 instances available</option>
+                  <option value="">
+                    No EC2 instances available
+                  </option>
                 ) : (
                   awsInstances.map((instance) => (
-                    <option key={instance.instance_id} value={instance.instance_id}>
-                      {instance.name || 'Unnamed'} ({instance.instance_id})
+                    <option
+                      key={instance.instance_id}
+                      value={instance.instance_id}
+                    >
+                      {instance.name || 'Unnamed'} (
+                      {instance.instance_id})
                     </option>
                   ))
                 )}
               </select>
             </label>
 
-            <label style={{ display: 'grid', gap: '6px', minWidth: '140px' }}>
+            <label
+              style={{
+                display: 'grid',
+                gap: '6px',
+                minWidth: '140px',
+              }}
+            >
               <span className="metric-label">Time range</span>
+
               <select
                 value={selectedHours}
-                onChange={(event) => setSelectedHours(Number(event.target.value))}
-                style={{ padding: '10px', borderRadius: '8px' }}
+                onChange={(event) =>
+                  setSelectedHours(Number(event.target.value))
+                }
+                style={{
+                  padding: '10px',
+                  borderRadius: '8px',
+                }}
               >
                 <option value={1}>Last 1 hour</option>
                 <option value={3}>Last 3 hours</option>
@@ -763,20 +979,28 @@ function App() {
 
           {awsLoading || cpuLoading ? (
             <div className="empty-state">
-              <p>{awsLoading ? 'Loading EC2 instances...' : 'Loading CloudWatch CPU metrics...'}</p>
+              <p>
+                {awsLoading
+                  ? 'Loading EC2 instances...'
+                  : 'Loading CloudWatch CPU metrics...'}
+              </p>
             </div>
           ) : awsError ? (
             <div className="empty-state">
               <h3>EC2 discovery unavailable</h3>
-              <p>Resolve the AWS EC2 discovery error before loading CPU metrics.</p>
+              <p>
+                Resolve the AWS EC2 discovery error before
+                loading CPU metrics.
+              </p>
             </div>
           ) : awsInstances.length === 0 ? (
             <div className="empty-state">
               <div className="empty-icon">◉</div>
               <h3>No EC2 instance available for monitoring</h3>
               <p>
-                AWS discovery returned zero instances in us-east-1. CPU metrics
-                will appear here when an EC2 instance is available. No sample
+                AWS discovery returned zero instances in{' '}
+                {selectedRegion}. CPU metrics will appear here
+                when an EC2 instance is available. No sample
                 values are being presented as live AWS data.
               </p>
             </div>
@@ -784,9 +1008,10 @@ function App() {
             <div className="empty-state">
               <h3>No CloudWatch datapoints returned</h3>
               <p>
-                The instance was found, but CloudWatch returned no CPU data for
-                this time range. Try a longer range or check whether the
-                instance has published monitoring metrics.
+                The instance was found, but CloudWatch returned
+                no CPU data for this time range. Try a longer
+                range or check whether the instance has
+                published monitoring metrics.
               </p>
             </div>
           ) : (
@@ -795,33 +1020,52 @@ function App() {
                 <article className="metric-card">
                   <span className="metric-label">Latest CPU</span>
                   <strong>
-                    {Number(cpuDatapoints[cpuDatapoints.length - 1].cpu_utilization).toFixed(1)}%
+                    {Number(
+                      cpuDatapoints[
+                        cpuDatapoints.length - 1
+                      ].cpu_utilization,
+                    ).toFixed(1)}
+                    %
                   </strong>
                   <small>Most recent datapoint</small>
                 </article>
+
                 <article className="metric-card">
                   <span className="metric-label">Average CPU</span>
                   <strong>
-                    {(cpuDatapoints.reduce(
-                      (total, point) => total + Number(point.cpu_utilization || 0),
-                      0,
-                    ) / cpuDatapoints.length).toFixed(1)}%
+                    {(
+                      cpuDatapoints.reduce(
+                        (total, point) =>
+                          total +
+                          Number(point.cpu_utilization || 0),
+                        0,
+                      ) / cpuDatapoints.length
+                    ).toFixed(1)}
+                    %
                   </strong>
                   <small>Selected time range</small>
                 </article>
+
                 <article className="metric-card">
                   <span className="metric-label">Peak CPU</span>
                   <strong>
                     {Math.max(
-                      ...cpuDatapoints.map((point) => Number(point.cpu_utilization || 0)),
-                    ).toFixed(1)}%
+                      ...cpuDatapoints.map(
+                        (point) =>
+                          Number(point.cpu_utilization || 0),
+                      ),
+                    ).toFixed(1)}
+                    %
                   </strong>
                   <small>Selected time range</small>
                 </article>
               </div>
+
               <CpuChart datapoints={cpuDatapoints} />
+
               <p className="placeholder-text">
-                Source: AWS CloudWatch · Metric: CPUUtilization · Unit: Percent
+                Source: AWS CloudWatch · Metric: CPUUtilization ·
+                Unit: Percent
               </p>
             </>
           )}
@@ -832,7 +1076,8 @@ function App() {
             <p className="eyebrow">FINOPS</p>
             <h2>Cost intelligence</h2>
             <p className="placeholder-text">
-              AWS cost analysis and anomaly detection are not connected yet.
+              AWS cost analysis and anomaly detection are not
+              connected yet.
             </p>
           </article>
         </section>

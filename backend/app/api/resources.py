@@ -1,4 +1,7 @@
 
+import logging
+
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Depends
 from sqlalchemy.orm import Session
 
@@ -7,16 +10,74 @@ from app.models import ResourceDB
 from app.schemas import CloudResource, ResourceUpdate
 from app.api.auth import get_current_user
 from app.services.aws_service import (
+    list_available_regions,
     list_ec2_instances,
     get_ec2_cpu_utilization,
 )
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/resources",
     tags=["Cloud Resources"],
     dependencies=[Depends(get_current_user)],
 )
+
+
+def _raise_aws_http_error(
+    exc: Exception,
+    operation: str,
+    fallback_detail: str | None = None,
+) -> None:
+    """Translate AWS SDK failures into safe HTTP responses."""
+
+    if isinstance(exc, ClientError):
+        error_code = exc.response.get("Error", {}).get(
+            "Code",
+            "Unknown",
+        )
+
+        logger.warning(
+            "AWS %s failed with error code %s",
+            operation,
+            error_code,
+        )
+
+        if error_code in {
+            "AccessDenied",
+            "AccessDeniedException",
+            "UnauthorizedOperation",
+        }:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"AWS permission denied while attempting to {operation}."
+                ),
+            ) from exc
+
+        if error_code in {
+            "InvalidRegion",
+            "InvalidParameterValue",
+            "InvalidParameter",
+        }:
+            raise HTTPException(
+                status_code=422,
+                detail="The requested AWS region or parameter is invalid.",
+            ) from exc
+
+    logger.exception("AWS %s failed", operation)
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            fallback_detail
+            or (
+                f"Unable to {operation}. "
+                "Check AWS connectivity and permissions."
+            )
+        ),
+    ) from exc
 
 
 # READ: Get all resources with optional filters
@@ -39,16 +100,45 @@ def get_resources(
     return {
         "total": len(results),
         "resources": [
-            CloudResource.model_validate(r).model_dump()
-            for r in results
+            CloudResource.model_validate(resource).model_dump()
+            for resource in results
         ],
     }
 
 
-# AWS: Discover EC2 instances
+# AWS: List regions enabled for this AWS account
+@router.get("/aws/regions")
+def get_aws_regions():
+    try:
+        regions = list_available_regions()
+
+        return {
+            "cloud_provider": "AWS",
+            "total": len(regions),
+            "regions": regions,
+        }
+
+    except (ClientError, BotoCoreError) as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve available AWS regions",
+        )
+
+    except Exception as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve available AWS regions",
+        )
+
+
+# AWS: Discover EC2 instances in the selected region
 @router.get("/aws/ec2")
 def get_aws_ec2_instances(
-    region: str = Query(default="us-east-1"),
+    region: str = Query(
+        default="us-east-1",
+        min_length=3,
+        max_length=32,
+    ),
 ):
     try:
         instances = list_ec2_instances(region=region)
@@ -61,21 +151,34 @@ def get_aws_ec2_instances(
             "instances": instances,
         }
 
-    except Exception:
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to retrieve AWS EC2 instances.",
+    except (ClientError, BotoCoreError) as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve AWS EC2 instances",
+        )
+
+    except Exception as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve AWS EC2 instances",
         )
 
 
-# AWS: Get EC2 CPU utilization
+# AWS: Get EC2 CPU utilization in the selected region
 @router.get("/aws/ec2/{instance_id}/cpu")
 def get_aws_ec2_cpu_metrics(
     instance_id: str,
-    region: str = Query(default="us-east-1"),
-    hours: int = Query(default=1, ge=1, le=24),
+    region: str = Query(
+        default="us-east-1",
+        min_length=3,
+        max_length=32,
+    ),
+    hours: int = Query(
+        default=1,
+        ge=1,
+        le=24,
+    ),
 ):
-    # Validate EC2 instance ID format
     if (
         not instance_id.startswith("i-")
         or len(instance_id) not in (10, 19)
@@ -107,10 +210,22 @@ def get_aws_ec2_cpu_metrics(
             "datapoints": datapoints,
         }
 
-    except Exception:
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to retrieve EC2 CPU metrics from CloudWatch.",
+    except (ClientError, BotoCoreError) as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 CPU metrics from CloudWatch",
+            fallback_detail=(
+                "Unable to retrieve EC2 CPU metrics from CloudWatch."
+            ),
+        )
+
+    except Exception as exc:
+        _raise_aws_http_error(
+            exc,
+            "retrieve EC2 CPU metrics from CloudWatch",
+            fallback_detail=(
+                "Unable to retrieve EC2 CPU metrics from CloudWatch."
+            ),
         )
 
 
