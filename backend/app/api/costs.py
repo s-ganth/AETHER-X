@@ -5,6 +5,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.auth import get_current_user
+from app.services.anomaly_service import find_anomalies
 from app.services.cost_service import get_cost_summary
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,8 @@ def cost_summary(start: date | None = None, end: date | None = None):
         raise HTTPException(422, f"range cannot exceed {MAX_RANGE_DAYS} days")
 
     try:
-        return get_cost_summary(start, end)
+        summary = get_cost_summary(start, end)
+        return {**summary, "anomalies": find_anomalies(summary["daily"])}
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "Unknown")
         logger.error("Cost Explorer request failed: %s", code)

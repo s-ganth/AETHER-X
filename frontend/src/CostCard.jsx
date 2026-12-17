@@ -51,6 +51,11 @@ export default function CostCard() {
           <p className="placeholder-text">
             From {data.start_date} to {data.end_date_exclusive} (end date not included)
           </p>
+{data.anomalies?.map((item) => (
+  <p key={item.date} className="notice error-message">
+    Cost spike on {item.date}: {data.currency} {item.amount.toFixed(4)} (previous average {item.previous_average.toFixed(4)})
+  </p>
+))}
           <CostTrendChart daily={data.daily} currency={data.currency} />
           <div className="table-wrapper">
             <table className="resource-table">
