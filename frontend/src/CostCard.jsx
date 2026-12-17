@@ -1,5 +1,6 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { fetchAuthSession } from 'aws-amplify/auth'
+import CostTrendChart from './CostTrendChart'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -50,6 +51,7 @@ export default function CostCard() {
           <p className="placeholder-text">
             From {data.start_date} to {data.end_date_exclusive} (end date not included)
           </p>
+          <CostTrendChart daily={data.daily} currency={data.currency} />
           <div className="table-wrapper">
             <table className="resource-table">
               <thead>
