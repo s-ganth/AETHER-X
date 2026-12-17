@@ -7,6 +7,7 @@ import {
   signInWithRedirect,
   signOut,
 } from 'aws-amplify/auth'
+import CostCard from './CostCard'
 import './App.css'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
@@ -1708,13 +1709,7 @@ function App() {
         </section>
 
         <section className="secondary-grid">
-          <article className="content-card" id="cost">
-            <p className="eyebrow">FINOPS</p>
-            <h2>Cost intelligence</h2>
-            <p className="placeholder-text">
-              AWS cost analysis and anomaly detection are not connected yet.
-            </p>
-          </article>
+          <CostCard />
         </section>
 
         <footer className="dashboard-footer">
