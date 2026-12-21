@@ -1,6 +1,8 @@
 
 # AETHER-X
 
+[![CI](https://github.com/s-ganth/AETHER-X/actions/workflows/ci.yml/badge.svg)](https://github.com/s-ganth/AETHER-X/actions/workflows/ci.yml)
+
 Autonomous Enterprise Intelligence Platform.
 
 ## Project Overview
@@ -82,6 +84,25 @@ npm run dev
   `backend/app/config.py`). Never commit `.env`.
 - Cost Explorer requests are billed (about USD 0.01 each), so results are
   cached for 6 hours.
+
+## CI/CD and Docker
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
+
+- **backend:** installs dependencies and runs the Pytest suite (AWS calls are mocked)
+- **frontend:** `npm ci`, lint and build
+- **docker:** builds the backend image, starts the container and checks `/health`
+
+Run the backend with Docker:
+
+```powershell
+docker build -t aether-x-backend .
+docker run -p 8000:8000 --env-file .env aether-x-backend
+```
+
+The image does not contain `.env`; pass settings at run time. SQLite data
+inside the container is lost when it stops. The Docker image is currently
+verified in CI only.
 
 ## Architecture
 
