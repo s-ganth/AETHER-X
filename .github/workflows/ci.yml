@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 on:
   push:
@@ -20,6 +20,9 @@ jobs:
       - run: python -m pytest -q
         env:
           PYTHONPATH: backend
+          COGNITO_REGION: us-east-1
+          COGNITO_USER_POOL_ID: us-east-1_TestPool1
+          COGNITO_CLIENT_ID: test-client-id
 
   frontend:
     runs-on: ubuntu-latest
