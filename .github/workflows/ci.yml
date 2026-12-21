@@ -37,3 +37,15 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t aether-x-backend .
+      - name: Run container and check health
+        run: |
+          docker run -d --name aetherx -p 8001:8000 aether-x-backend
+          sleep 8
+          curl --fail http://127.0.0.1:8001/health
+          docker logs aetherx
