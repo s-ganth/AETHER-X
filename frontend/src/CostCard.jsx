@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { fetchAuthSession } from 'aws-amplify/auth'
 import CostTrendChart from './CostTrendChart'
+import RegionCosts from './RegionCosts'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -74,6 +75,7 @@ export default function CostCard() {
           </div>
         </>
       )}
+      <RegionCosts />
     </article>
   )
 }
