@@ -1,5 +1,6 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { fetchAuthSession } from 'aws-amplify/auth'
+import AiExplain from './AiExplain'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -35,6 +36,7 @@ export default function SpikeInvestigator({ date }) {
       <button className="refresh-button" onClick={investigate} disabled={loading}>
         {loading ? 'Investigating...' : 'Investigate'}
       </button>
+      <AiExplain date={date} />
 
       {error && <p className="notice error-message" role="alert">{error}</p>}
 
