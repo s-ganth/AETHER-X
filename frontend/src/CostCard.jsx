@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { fetchAuthSession } from 'aws-amplify/auth'
 import CostTrendChart from './CostTrendChart'
 import RegionCosts from './RegionCosts'
+import SpikeInvestigator from './SpikeInvestigator'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -53,9 +54,12 @@ export default function CostCard() {
             From {data.start_date} to {data.end_date_exclusive} (end date not included)
           </p>
 {data.anomalies?.map((item) => (
-  <p key={item.date} className="notice error-message">
+  <div key={item.date}>
+  <p className="notice error-message">
     Cost spike on {item.date}: {data.currency} {item.amount.toFixed(4)} (previous average {item.previous_average.toFixed(4)})
   </p>
+  <SpikeInvestigator date={item.date} />
+  </div>
 ))}
           <CostTrendChart daily={data.daily} currency={data.currency} />
           <div className="table-wrapper">
