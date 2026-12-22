@@ -1,4 +1,4 @@
-﻿# AETHER-X Security Notes (Day 28 review)
+# AETHER-X Security Notes (Day 28 review)
 
 ## Checked
 
@@ -22,3 +22,12 @@
 - The cost cache is in memory, so it resets on restart.
 - AWS Resource Explorer indexing in many regions creates small charges
   (about USD 0.01). Turn it off if it is not needed.
+
+## AI explanation (Day 42)
+
+- When "Explain with AI" is used, cost data for one day (service names, regions
+  and amounts) is sent to the Anthropic API. No tokens or AWS credentials are sent.
+- The API key is in `.env` only and is never committed. Set a spend limit in the
+  Anthropic console.
+- The AI request has no tools. The AI module does not import boto3 (checked by a test).
+- AI output can be wrong. The evidence table is shown next to it and a person decides.

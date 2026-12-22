@@ -85,6 +85,24 @@ npm run dev
 - Cost Explorer requests are billed (about USD 0.01 each), so results are
   cached for 6 hours.
 
+## AI-assisted cost investigation
+
+Flow: a cost spike is detected, then **Investigate** shows the evidence
+(which service and region explain it), then **Explain with AI** asks Claude
+to summarize the evidence.
+
+- `GET /api/v1/costs/investigate?date=YYYY-MM-DD` returns the evidence (read only).
+- `GET /api/v1/costs/explain?date=YYYY-MM-DD` returns an AI explanation.
+
+Safety rules:
+
+- The AI only writes text. It has no tools and its code does not import AWS libraries.
+- Recommendations only. A person reviews and decides. Nothing is changed in AWS.
+- Without `ANTHROPIC_API_KEY` in `.env` the endpoint returns 503 and the rest of the app works.
+- Cost data for the selected day (service names, regions, amounts) is sent to the Anthropic API.
+
+Status: the AI logic and safety rules are covered by mocked tests. Live calls
+need Anthropic API credits.
 ## CI/CD and Docker
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
