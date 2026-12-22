@@ -14,6 +14,7 @@ from app.api.auth import router as auth_router
 from app.api.costs import router as cost_router
 from app.api.cost_regions import router as cost_regions_router
 from app.api.cost_investigation import router as cost_investigation_router
+from app.api.cost_explain import router as cost_explain_router
 from app.database import Base, engine
 from app import models
 
@@ -114,6 +115,7 @@ def create_app(initialize_database: bool = True):
     app.include_router(cost_router)
     app.include_router(cost_regions_router)
     app.include_router(cost_investigation_router)
+    app.include_router(cost_explain_router)
 
     return app
 
